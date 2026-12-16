@@ -14352,7 +14352,10 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
                         String text;
                         TLRPC.User user = getMessagesController().getUser(userId);
                         String phoneNumber;
-                        if (user != null && !TextUtils.isEmpty(vcardPhone)) {
+                        if (org.telegram.messenger.xtzgram.XtzConfig.isHidePhoneNumber()) {
+                            text = LocaleController.getString(R.string.PhoneHidden);
+                            phoneNumber = null;
+                        } else if (user != null && !TextUtils.isEmpty(vcardPhone)) {
                             text = PhoneFormat.getInstance().format("+" + vcardPhone);
                             phoneNumber = vcardPhone;
                         } else if (user != null && !TextUtils.isEmpty(user.phone)) {
@@ -14440,7 +14443,14 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
                             value = "";
                             usernames = new ArrayList<>();
                         }
-                        detailCell.setTextAndValue(text, alsoUsernamesString(username, usernames, value), infoEndRowEmpty == -1 && (isTopic || bizHoursRow != -1 || bizLocationRow != -1) && birthdayRow < 0);
+                        CharSequence usernameLabel = alsoUsernamesString(username, usernames, value);
+                        if (org.telegram.messenger.xtzgram.XtzConfig.isShowUserIds()) {
+                            long shownId = userId != 0 ? userId : chatId;
+                            if (shownId != 0) {
+                                usernameLabel = usernameLabel + " • ID: " + shownId;
+                            }
+                        }
+                        detailCell.setTextAndValue(text, usernameLabel, infoEndRowEmpty == -1 && (isTopic || bizHoursRow != -1 || bizLocationRow != -1) && birthdayRow < 0);
                     } else if (position == locationRow) {
                         if (chatInfo != null && chatInfo.location instanceof TLRPC.TL_channelLocation) {
                             TLRPC.TL_channelLocation location = (TLRPC.TL_channelLocation) chatInfo.location;
@@ -14449,7 +14459,9 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
                     } else if (position == numberRow) {
                         TLRPC.User user = UserConfig.getInstance(currentAccount).getCurrentUser();
                         String value;
-                        if (user != null && user.phone != null && user.phone.length() != 0) {
+                        if (org.telegram.messenger.xtzgram.XtzConfig.isHidePhoneNumber()) {
+                            value = LocaleController.getString(R.string.PhoneHidden);
+                        } else if (user != null && user.phone != null && user.phone.length() != 0) {
                             value = PhoneFormat.getInstance().format("+" + user.phone);
                         } else {
                             value = LocaleController.getString(R.string.NumberUnknown);
@@ -14485,6 +14497,9 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
                             } else {
                                 text = LocaleController.getString(R.string.UsernameEmpty);
                             }
+                        }
+                        if (user != null && org.telegram.messenger.xtzgram.XtzConfig.isShowUserIds()) {
+                            value = value + " • ID: " + user.id;
                         }
                         detailCell.setTextAndValue(text, value, true);
                         detailCell.setContentDescriptionValueFirst(true);

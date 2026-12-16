@@ -5,6 +5,8 @@ import android.view.View;
 import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.xtzgram.XtzConfig;
 import org.telegram.messenger.xtzgram.XtzMessageArchive;
+import org.telegram.messenger.xtzgram.XtzThemeHelper;
+import org.telegram.messenger.xtzgram.XtzWsProxy;
 import org.telegram.ui.ActionBar.AlertDialog;
 import org.telegram.ui.Components.BulletinFactory;
 import org.telegram.ui.Components.UItem;
@@ -14,6 +16,9 @@ import org.telegram.ui.Components.UniversalFragment;
 import java.util.ArrayList;
 
 public class XtzSettingsActivity extends UniversalFragment {
+
+    private static final int ID_WS_PROXY_MASTER = 30;
+    private static final int ID_WS_PROXY_RESTART = 31;
 
     private static final int ID_GHOST_MASTER = 1;
     private static final int ID_GHOST_ONLINE = 2;
@@ -25,6 +30,9 @@ public class XtzSettingsActivity extends UniversalFragment {
     private static final int ID_KEEP_VIEW_ONCE = 11;
     private static final int ID_HIDE_PHONE = 12;
     private static final int ID_SHOW_IDS = 13;
+
+    private static final int ID_THEME_BERRY_PLUM = 40;
+    private static final int ID_THEME_DEFAULT_DARK = 41;
 
     private static final int ID_SAVE_DELETED = 20;
     private static final int ID_SAVE_EDITS = 21;
@@ -61,7 +69,41 @@ public class XtzSettingsActivity extends UniversalFragment {
 
     @Override
     protected void fillItems(ArrayList<UItem> items, UniversalAdapter adapter) {
+        final boolean ru = isRu();
+        final boolean wsOn = XtzConfig.isWsProxyEnabled();
         final boolean ghostOn = XtzConfig.isGhostModeEnabled();
+
+        items.add(UItem.asHeader(tr("Встроенный WS-Proxy (без VPN)", "Built-in WS-Proxy (No VPN)")));
+        items.add(UItem.asCheck(ID_WS_PROXY_MASTER, tr("Включить WS-Proxy (tg-ws-proxy)", "Enable WS-Proxy (tg-ws-proxy)"))
+            .setChecked(wsOn));
+        items.add(UItem.asButton(
+            ID_WS_PROXY_RESTART,
+            tr("Статус / Перезапустить мост", "Status / Restart Bridge"),
+            XtzWsProxy.getStatusText(ru)
+        ));
+        items.add(UItem.asShadow(tr(
+            "Поднимает локальный MTProxy-мост на 127.0.0.1 и туннелирует трафик в WebSocket (wss://kws*.web.telegram.org/apiws) с авто-фоллбэком. Работает без VPN и сторонних серверов.",
+            "Runs a local in-app MTProxy bridge on 127.0.0.1 tunneling MTProto over WebSocket (wss://kws*.web.telegram.org/apiws) with automatic TCP fallback. Works without VPN."
+        )));
+
+        items.add(UItem.asHeader(tr("Оформление XTZGram", "XTZGram Appearance")));
+        items.add(UItem.asButton(
+            ID_THEME_BERRY_PLUM,
+            tr("Применить тему Berry Plum", "Apply Berry Plum Theme"),
+            "XTZGram"
+        ));
+        items.add(UItem.asButton(
+            ID_THEME_DEFAULT_DARK,
+            tr("Вернуть стандартную тёмную тему", "Reset to Default Night Theme")
+        ));
+        items.add(UItem.asCheck(ID_HIDE_PHONE, tr("Скрывать номер телефона", "Hide Phone Number"))
+            .setChecked(XtzConfig.isHidePhoneNumber()));
+        items.add(UItem.asCheck(ID_SHOW_IDS, tr("Показывать ID пользователей и чатов", "Show User & Chat IDs"))
+            .setChecked(XtzConfig.isShowUserIds()));
+        items.add(UItem.asShadow(tr(
+            "Фирменная палитра Berry Plum (#1E1418 / #D4607A) и визуальная приватность профиля.",
+            "Signature XTZGram Berry Plum palette (#1E1418 / #D4607A) and profile privacy tweaks."
+        )));
 
         items.add(UItem.asHeader(tr("Режим призрака", "Ghost Mode")));
         items.add(UItem.asCheck(ID_GHOST_MASTER, tr("Включить режим призрака", "Enable Ghost Mode"))
@@ -83,15 +125,11 @@ public class XtzSettingsActivity extends UniversalFragment {
             "Suppresses selected activity and read signals to Telegram servers. Channel views are sent with increment=false."
         )));
 
-        items.add(UItem.asHeader(tr("Приватность и медиа", "Privacy & Media")));
+        items.add(UItem.asHeader(tr("Контент и медиа", "Content & Media")));
         items.add(UItem.asCheck(ID_PROTECTED_COPY, tr("Копировать из защищённых чатов", "Allow Copying Protected Content"))
             .setChecked(XtzConfig.isAllowProtectedCopy()));
         items.add(UItem.asCheck(ID_KEEP_VIEW_ONCE, tr("Сохранять одноразовые медиа (TTL)", "Keep View-Once Media (TTL)"))
             .setChecked(XtzConfig.isKeepViewOnceMedia()));
-        items.add(UItem.asCheck(ID_HIDE_PHONE, tr("Скрывать номер телефона", "Hide Phone Number"))
-            .setChecked(XtzConfig.isHidePhoneNumber()));
-        items.add(UItem.asCheck(ID_SHOW_IDS, tr("Показывать ID пользователей", "Show User IDs"))
-            .setChecked(XtzConfig.isShowUserIds()));
         items.add(UItem.asShadow(tr(
             "Одноразовые фото/видео/ГС не сгорают при просмотре на этом устройстве.",
             "View-once photos, videos and voice notes are kept locally without sending read-burn receipts."
@@ -117,6 +155,52 @@ public class XtzSettingsActivity extends UniversalFragment {
     @Override
     protected void onClick(UItem item, View view, int position, float x, float y) {
         switch (item.id) {
+            case ID_WS_PROXY_MASTER: {
+                boolean next = !XtzConfig.isWsProxyEnabled();
+                XtzConfig.setWsProxyEnabled(next);
+                XtzWsProxy.syncWithConfig();
+                listView.adapter.update(true);
+                BulletinFactory.of(this).createSimpleBulletin(
+                    org.telegram.messenger.R.raw.info,
+                    next
+                        ? tr("WS-Proxy запущен на 127.0.0.1:" + XtzWsProxy.getBoundPort(), "WS-Proxy started on 127.0.0.1:" + XtzWsProxy.getBoundPort())
+                        : tr("WS-Proxy остановлен", "WS-Proxy stopped")
+                ).show();
+                break;
+            }
+            case ID_WS_PROXY_RESTART: {
+                if (XtzConfig.isWsProxyEnabled()) {
+                    XtzWsProxy.restart();
+                    listView.adapter.update(true);
+                    BulletinFactory.of(this).createSimpleBulletin(
+                        org.telegram.messenger.R.raw.info,
+                        tr("WS-Proxy перезапущен", "WS-Proxy restarted")
+                    ).show();
+                } else {
+                    XtzConfig.setWsProxyEnabled(true);
+                    XtzWsProxy.syncWithConfig();
+                    listView.adapter.update(true);
+                }
+                break;
+            }
+            case ID_THEME_BERRY_PLUM: {
+                boolean ok = XtzThemeHelper.applyBerryPlum();
+                BulletinFactory.of(this).createSimpleBulletin(
+                    org.telegram.messenger.R.raw.info,
+                    ok
+                        ? tr("Тема Berry Plum применена", "Berry Plum theme applied")
+                        : tr("Не удалось применить тему", "Failed to apply theme")
+                ).show();
+                break;
+            }
+            case ID_THEME_DEFAULT_DARK: {
+                XtzThemeHelper.resetToDefaultDark();
+                BulletinFactory.of(this).createSimpleBulletin(
+                    org.telegram.messenger.R.raw.info,
+                    tr("Применена стандартная тёмная тема", "Default Night theme restored")
+                ).show();
+                break;
+            }
             case ID_GHOST_MASTER:
                 XtzConfig.setGhostModeEnabled(!XtzConfig.isGhostModeEnabled());
                 listView.adapter.update(true);

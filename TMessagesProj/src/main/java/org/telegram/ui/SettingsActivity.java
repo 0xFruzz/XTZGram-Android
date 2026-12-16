@@ -529,11 +529,18 @@ public class SettingsActivity extends BaseFragment implements NotificationCenter
         titleView.setText(UserObject.getUserName(user));
         final StringBuilder sb = new StringBuilder();
         if (user != null) {
-            sb.append(PhoneFormat.getInstance().format("+" + user.phone));
+            if (org.telegram.messenger.xtzgram.XtzConfig.isHidePhoneNumber()) {
+                sb.append("XTZGram");
+            } else {
+                sb.append(PhoneFormat.getInstance().format("+" + user.phone));
+            }
         }
         final String username = UserObject.getPublicUsername(user);
         if (username != null) {
             sb.append(" • @").append(username);
+        }
+        if (user != null && org.telegram.messenger.xtzgram.XtzConfig.isShowUserIds()) {
+            sb.append(" • ID: ").append(user.id);
         }
         subtitleView.setText(sb);
 
@@ -794,7 +801,10 @@ public class SettingsActivity extends BaseFragment implements NotificationCenter
             items.add(UItem.asShadow(null));
         }
 
-        items.add(SettingCell.Factory.of(99, 0xFF9C6BFF, 0xFF6236FF, R.drawable.settings_features, "XTZGram", "Ghost Mode, Archive, Privacy"));
+        String xtzSubtitle = (org.telegram.messenger.xtzgram.XtzConfig.isWsProxyEnabled() ? "WS-Proxy ON • " : "")
+            + (org.telegram.messenger.xtzgram.XtzConfig.isGhostModeEnabled() ? "Ghost ON • " : "")
+            + "WS-Proxy, Ghost, Berry Plum, Archive";
+        items.add(SettingCell.Factory.of(99, 0xFFE0809A, 0xFFD4607A, R.drawable.settings_features, "XTZGram", xtzSubtitle));
         items.add(UItem.asShadow(null));
 
         items.add(SettingCell.Factory.of(1, IconBackgroundColors.BLUE.top, IconBackgroundColors.BLUE.bottom, R.drawable.settings_account, getString(R.string.SettingsAccount), getString(R.string.SettingsAccountInfo)));
@@ -1040,7 +1050,7 @@ public class SettingsActivity extends BaseFragment implements NotificationCenter
                     }
                     break;
             }
-            return formatString(R.string.TelegramVersion, String.format(Locale.US, "v%s (%d)\n%s", pInfo.versionName, code, abi));
+            return String.format(Locale.US, "XTZGram for Android v%s (%d)\ngram.xtzhub.tech • %s", pInfo.versionName, code, abi);
         } catch (Exception e) {
             FileLog.e(e);
         }

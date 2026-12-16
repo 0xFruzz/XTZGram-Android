@@ -24,6 +24,10 @@ public final class XtzConfig {
     public static final String KEY_HIDE_PHONE = "hide_phone_number";
     public static final String KEY_SHOW_USER_IDS = "show_user_ids";
 
+    public static final String KEY_WS_PROXY_ENABLED = "ws_proxy_enabled";
+    public static final String KEY_WS_PROXY_PORT = "ws_proxy_port";
+    public static final String KEY_WS_PROXY_SECRET = "ws_proxy_secret";
+
     private static volatile SharedPreferences prefs;
 
     private XtzConfig() {
@@ -167,5 +171,48 @@ public final class XtzConfig {
 
     public static void setShowUserIds(boolean v) {
         setBool(KEY_SHOW_USER_IDS, v);
+    }
+
+    // --- Built-in WS-Proxy (Flowseal/tg-ws-proxy compatible) ---
+
+    public static boolean isWsProxyEnabled() {
+        return getBool(KEY_WS_PROXY_ENABLED, false);
+    }
+
+    public static void setWsProxyEnabled(boolean v) {
+        setBool(KEY_WS_PROXY_ENABLED, v);
+    }
+
+    public static int getWsProxyPort() {
+        SharedPreferences p = getPrefs();
+        return p != null ? p.getInt(KEY_WS_PROXY_PORT, 1443) : 1443;
+    }
+
+    public static void setWsProxyPort(int port) {
+        SharedPreferences p = getPrefs();
+        if (p != null) {
+            p.edit().putInt(KEY_WS_PROXY_PORT, port).apply();
+        }
+    }
+
+    public static String getOrCreateWsProxySecret() {
+        SharedPreferences p = getPrefs();
+        if (p != null) {
+            String existing = p.getString(KEY_WS_PROXY_SECRET, null);
+            if (existing != null && existing.length() == 32) {
+                return existing;
+            }
+        }
+        byte[] raw = new byte[16];
+        new java.security.SecureRandom().nextBytes(raw);
+        StringBuilder sb = new StringBuilder(32);
+        for (byte b : raw) {
+            sb.append(String.format(java.util.Locale.US, "%02x", b & 0xFF));
+        }
+        String secret = sb.toString();
+        if (p != null) {
+            p.edit().putString(KEY_WS_PROXY_SECRET, secret).apply();
+        }
+        return secret;
     }
 }
