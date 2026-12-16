@@ -15581,13 +15581,17 @@ public class MessagesStorage extends BaseController {
                                 }
                             }
                         }
-                        if (!DialogObject.isEncryptedDialog(did) && !deleteFiles && did != currentUser) {
+                        final boolean archiveDeleted = org.telegram.messenger.xtzgram.XtzConfig.isSaveDeletedMessages();
+                        if (!DialogObject.isEncryptedDialog(did) && !deleteFiles && did != currentUser && !archiveDeleted) {
                             continue;
                         }
                         NativeByteBuffer data = cursor.byteBufferValue(1);
                         if (data != null) {
                             TLRPC.Message message = TLRPC.Message.TLdeserialize(data, data.readInt32(false), false);
                             message.readAttachPath(data, currentUser);
+                            if (archiveDeleted) {
+                                org.telegram.messenger.xtzgram.XtzMessageArchive.getInstance(currentAccount).recordDeleted(did, message);
+                            }
                             if (deletedMessages != null) {
                                 deletedMessages.add(message);
                             }
@@ -16793,13 +16797,29 @@ public class MessagesStorage extends BaseController {
                 int readState = 0;
                 NativeByteBuffer customParams = null;
                 try {
-                    cursor = database.queryFinalized(String.format(Locale.US, "SELECT uid, read_state, custom_params FROM messages_v2 WHERE mid = %d AND uid = %d LIMIT 1", message.id, MessageObject.getDialogId(message)));
+                    final long editDialogId = MessageObject.getDialogId(message);
+                    final boolean archiveEdit = org.telegram.messenger.xtzgram.XtzConfig.isSaveEditHistory();
+                    cursor = database.queryFinalized(String.format(Locale.US, "SELECT uid, read_state, custom_params, data FROM messages_v2 WHERE mid = %d AND uid = %d LIMIT 1", message.id, editDialogId));
                     if (!cursor.next()) {
                         cursor.dispose();
                         return;
                     }
                     readState = cursor.intValue(1);
                     customParams = cursor.byteBufferValue(2);
+                    if (archiveEdit) {
+                        NativeByteBuffer oldData = cursor.byteBufferValue(3);
+                        if (oldData != null) {
+                            try {
+                                TLRPC.Message oldMsg = TLRPC.Message.TLdeserialize(oldData, oldData.readInt32(false), false);
+                                if (oldMsg != null) {
+                                    org.telegram.messenger.xtzgram.XtzMessageArchive.getInstance(currentAccount).recordEdit(editDialogId, oldMsg, message);
+                                }
+                            } catch (Throwable ignored) {
+                            } finally {
+                                oldData.reuse();
+                            }
+                        }
+                    }
                 } catch (Exception e) {
                     checkSQLException(e);
                 } finally {
