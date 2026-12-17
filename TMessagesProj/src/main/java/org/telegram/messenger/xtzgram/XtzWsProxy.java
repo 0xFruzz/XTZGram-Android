@@ -4,10 +4,12 @@ import android.content.SharedPreferences;
 import android.os.Build;
 import android.util.Base64;
 
+import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.FileLog;
 import org.telegram.messenger.MessagesController;
 import org.telegram.messenger.NotificationCenter;
 import org.telegram.messenger.SharedConfig;
+import org.telegram.messenger.UserConfig;
 import org.telegram.tgnet.ConnectionsManager;
 import org.telegram.utils.proxy.ProxySettings;
 
@@ -23,14 +25,19 @@ import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
+import java.security.KeyStore;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
+import java.security.cert.X509Certificate;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -39,37 +46,81 @@ import javax.crypto.Cipher;
 import javax.crypto.spec.IvParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
 import javax.net.ssl.SNIHostName;
+import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLParameters;
 import javax.net.ssl.SSLSocket;
 import javax.net.ssl.SSLSocketFactory;
+import javax.net.ssl.TrustManager;
+import javax.net.ssl.TrustManagerFactory;
+import javax.net.ssl.X509TrustManager;
 
 /**
  * Native in-process Telegram MTProxy-to-WebSocket bridge (Flowseal/tg-ws-proxy protocol).
  * Listens on 127.0.0.1:<port> with a local dd-secret, extracts target DC from the 64-byte
- * obfuscated2 handshake, splits MTProto transport frames, and tunnels over TLS WebSocket
- * to wss://kws{dc}[-1].web.telegram.org/apiws with automatic direct TCP fallback.
+ * obfuscated2 handshake, splits MTProto transport frames, and tunnels over:
+ *   1. Direct / SNI-fronted TLS WebSocket to Telegram kws{dc} edge IPs
+ *   2. Cloudflare-proxied WebSocket mirrors (TLS:443 & HTTP:80) — Flowseal domain pool
+ *   3. Direct TCP fallback
+ * Remembers the last winning route so subsequent connections connect in < 300ms.
  */
 public final class XtzWsProxy {
 
     private static final int DEFAULT_PORT = 1443;
     private static final int PORT_ATTEMPTS = 20;
-    private static final int CONNECT_TIMEOUT_MS = 10000;
+    private static final int CLIENT_HANDSHAKE_TIMEOUT_MS = 10000;
+    private static final int WS_CONNECT_TIMEOUT_MS = 3500;
+    private static final int CF_CONNECT_TIMEOUT_MS = 3500;
+    private static final int TCP_FALLBACK_TIMEOUT_MS = 4000;
     private static final int SOCKET_BUFFER_SIZE = 128 * 1024;
+    private static final String FRONTING_SNI = "sprinthost.ru";
+    private static final String CFPROXY_DOMAINS_URL =
+        "https://raw.githubusercontent.com/Flowseal/tg-ws-proxy/main/.github/cfproxy-domains.txt";
 
     private static final int PROTO_ABRIDGED = 0xEFEFEFEF;
     private static final int PROTO_INTERMEDIATE = 0xEEEEEEEE;
     private static final int PROTO_PADDED_INTERMEDIATE = 0xDDDDDDDD;
 
     private static final byte[] ZERO_64 = new byte[64];
+    private static final byte[] LOOPBACK_BYTES = new byte[] { 127, 0, 0, 1 };
 
-    private static final Map<Integer, String> DC_WS_IPS = new HashMap<>();
+    private static final Map<Integer, String[]> DC_WS_IPS = new HashMap<>();
     private static final Map<Integer, String> DC_FALLBACK_IPS = new HashMap<>();
     private static final Map<Integer, String> DC_TEST_IPS = new HashMap<>();
 
+    // Flowseal/tg-ws-proxy built-in encoded CF proxy domain list (decoded at startup)
+    private static final String[] CFPROXY_ENC = new String[] {
+        "virkgj.com",
+        "vmmzovy.com",
+        "mkuosckvso.com",
+        "zaewayzmplad.com",
+        "twdmbzcm.com",
+        "awzwsldi.com",
+        "clngqrflngqin.com",
+        "tjacxbqtj.com",
+        "bxaxtxmrw.com",
+        "dmohrsgmohcrwb.com",
+        "vwbmtmoi.com",
+        "khgrre.com",
+        "ulihssf.com",
+        "tmhqsdqmfpmk.com",
+        "xwuwoqbm.com",
+        "orgcnunpj.com",
+        "zhkuldz.com",
+        "zypoljnslxa.com",
+        "efabnxaowuzs.com",
+        "zaftuzsftqdq.com"
+    };
+
+    private static final CopyOnWriteArrayList<String> cfDomains = new CopyOnWriteArrayList<>();
+    private static volatile boolean cfRefreshStarted = false;
+
     static {
-        DC_WS_IPS.put(2, "149.154.167.220");
-        DC_WS_IPS.put(4, "149.154.167.220");
-        DC_WS_IPS.put(203, "149.154.167.220");
+        DC_WS_IPS.put(1, new String[] { "149.154.174.100" });
+        DC_WS_IPS.put(2, new String[] { "149.154.167.220", "149.154.167.99" });
+        DC_WS_IPS.put(3, new String[] { "149.154.174.100" });
+        DC_WS_IPS.put(4, new String[] { "149.154.167.220", "149.154.167.99" });
+        DC_WS_IPS.put(5, new String[] { "149.154.170.100" });
+        DC_WS_IPS.put(203, new String[] { "149.154.167.220", "149.154.167.99" });
 
         DC_FALLBACK_IPS.put(1, "149.154.175.50");
         DC_FALLBACK_IPS.put(2, "149.154.167.51");
@@ -81,6 +132,13 @@ public final class XtzWsProxy {
         DC_TEST_IPS.put(1, "149.154.175.10");
         DC_TEST_IPS.put(2, "149.154.167.40");
         DC_TEST_IPS.put(3, "149.154.175.117");
+
+        for (String enc : CFPROXY_ENC) {
+            String decoded = decodeCfDomain(enc);
+            if (isValidDomain(decoded)) {
+                cfDomains.add(decoded);
+            }
+        }
     }
 
     private static final SecureRandom RANDOM = new SecureRandom();
@@ -92,9 +150,21 @@ public final class XtzWsProxy {
     private static volatile ServerSocket serverSocket;
     private static volatile ExecutorService executor;
 
+    // Adaptive routing state (remembers fastest working route on current network)
+    private static volatile boolean preferFronting = true;
+    private static volatile boolean preferCfOverDirect = false;
+    private static volatile boolean preferCfTls = true;
+    private static volatile String preferredCfDomain = null;
+    private static volatile String lastRoute = "";
+    private static volatile String lastError = "";
+
+    private static final AtomicInteger totalConnections = new AtomicInteger(0);
     private static final AtomicInteger activeConnections = new AtomicInteger(0);
     private static final AtomicInteger wsConnections = new AtomicInteger(0);
+    private static final AtomicInteger cfConnections = new AtomicInteger(0);
     private static final AtomicInteger fallbackConnections = new AtomicInteger(0);
+
+    private static volatile SSLSocketFactory frontingSocketFactory;
 
     private XtzWsProxy() {
     }
@@ -136,15 +206,39 @@ public final class XtzWsProxy {
 
     public static String getStatusText(boolean ru) {
         if (!running) {
+            if (lastError != null && !lastError.isEmpty()) {
+                return (ru ? "Ошибка: " : "Error: ") + lastError;
+            }
             return ru ? "Выключен" : "Stopped";
         }
-        return String.format(
+        StringBuilder sb = new StringBuilder();
+        sb.append(String.format(
             Locale.US,
-            ru ? "127.0.0.1:%d • активных: %d • WS: %d" : "127.0.0.1:%d • active: %d • WS: %d",
+            ru ? "127.0.0.1:%d • акт: %d • WS: %d" : "127.0.0.1:%d • act: %d • WS: %d",
             boundPort,
             activeConnections.get(),
             wsConnections.get()
-        );
+        ));
+        if (cfConnections.get() > 0) {
+            sb.append(" • CF: ").append(cfConnections.get());
+        }
+        if (lastRoute != null && !lastRoute.isEmpty()) {
+            sb.append(" [").append(lastRoute).append("]");
+        } else if (lastError != null && !lastError.isEmpty() && wsConnections.get() == 0) {
+            sb.append(" • ").append(lastError);
+        }
+        return sb.toString();
+    }
+
+    /**
+     * Called early in ApplicationLoader BEFORE ConnectionsManager.getInstance() so
+     * 127.0.0.1:<port> is already accepting sockets before tgnet opens its first connection.
+     */
+    public static void ensureServerStarted() {
+        if (!XtzConfig.isWsProxyEnabled()) {
+            return;
+        }
+        startServerOnly();
     }
 
     public static void syncWithConfig() {
@@ -156,17 +250,24 @@ public final class XtzWsProxy {
     }
 
     public static void restart() {
-        stopInternal();
+        synchronized (LOCK) {
+            stopInternal();
+            preferFronting = true;
+            preferCfOverDirect = false;
+            preferCfTls = true;
+            preferredCfDomain = null;
+            lastRoute = "";
+            lastError = "";
+        }
         if (XtzConfig.isWsProxyEnabled()) {
             startAndApplyProxy();
         }
     }
 
-    public static void startAndApplyProxy() {
+    private static boolean startServerOnly() {
         synchronized (LOCK) {
-            if (running && serverSocket != null && !serverSocket.isClosed()) {
-                applyTelegramProxy(boundPort, activeSecretHex);
-                return;
+            if (running && serverSocket != null && !serverSocket.isClosed() && boundPort > 0) {
+                return true;
             }
             String secretHex = XtzConfig.getOrCreateWsProxySecret();
             byte[] secretBytes = hexToBytes(secretHex);
@@ -177,29 +278,37 @@ public final class XtzWsProxy {
 
             ServerSocket ss = null;
             int chosenPort = preferredPort;
-            for (int i = 0; i < PORT_ATTEMPTS; i++) {
-                int candidate = preferredPort + i;
-                try {
-                    ServerSocket s = new ServerSocket();
-                    s.setReuseAddress(true);
-                    s.bind(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), candidate), 64);
-                    ss = s;
-                    chosenPort = candidate;
-                    break;
-                } catch (IOException ignored) {
+            Throwable lastBindErr = null;
+            try {
+                InetAddress loopback = InetAddress.getByAddress(LOOPBACK_BYTES);
+                for (int i = 0; i < PORT_ATTEMPTS; i++) {
+                    int candidate = preferredPort + i;
+                    try {
+                        ServerSocket s = new ServerSocket();
+                        s.setReuseAddress(true);
+                        s.bind(new InetSocketAddress(loopback, candidate), 128);
+                        ss = s;
+                        chosenPort = candidate;
+                        break;
+                    } catch (Throwable t) {
+                        lastBindErr = t;
+                    }
                 }
-            }
-            if (ss == null) {
-                try {
+                if (ss == null) {
                     ServerSocket s = new ServerSocket();
                     s.setReuseAddress(true);
-                    s.bind(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0), 64);
+                    s.bind(new InetSocketAddress(loopback, 0), 128);
                     ss = s;
                     chosenPort = s.getLocalPort();
-                } catch (IOException e) {
-                    FileLog.e("XtzWsProxy: failed to bind local socket", e);
-                    return;
                 }
+            } catch (Throwable t) {
+                lastBindErr = t;
+            }
+
+            if (ss == null) {
+                lastError = lastBindErr != null ? shortErr(lastBindErr) : "bind failed";
+                FileLog.e("XtzWsProxy: failed to bind local socket", lastBindErr);
+                return false;
             }
 
             serverSocket = ss;
@@ -207,6 +316,7 @@ public final class XtzWsProxy {
             activeSecretHex = secretHex;
             XtzConfig.setWsProxyPort(chosenPort);
             running = true;
+            lastError = "";
 
             ExecutorService pool = Executors.newCachedThreadPool(r -> {
                 Thread t = new Thread(r, "XtzWsProxy-worker");
@@ -220,8 +330,35 @@ public final class XtzWsProxy {
             acceptThread.setDaemon(true);
             acceptThread.start();
 
-            applyTelegramProxy(chosenPort, secretHex);
+            startCfDomainRefreshOnce();
+            return true;
         }
+    }
+
+    public static void startAndApplyProxy() {
+        boolean started = startServerOnly();
+        if (started) {
+            final int port = boundPort;
+            final String secret = activeSecretHex;
+            if (port > 0 && secret != null && !secret.isEmpty()) {
+                applyTelegramProxy(port, secret);
+            }
+            return;
+        }
+        // Fallback: if binding was blocked on caller thread (e.g. strict OEM main-thread policy), bind async
+        Thread binder = new Thread(() -> {
+            if (startServerOnly()) {
+                final int port = boundPort;
+                final String secret = activeSecretHex;
+                AndroidUtilities.runOnUIThread(() -> {
+                    if (running && port > 0 && secret != null && !secret.isEmpty()) {
+                        applyTelegramProxy(port, secret);
+                    }
+                });
+            }
+        }, "XtzWsProxy-bind");
+        binder.setDaemon(true);
+        binder.start();
     }
 
     public static void stopAndDisableProxy() {
@@ -289,8 +426,19 @@ public final class XtzWsProxy {
             editor.apply();
 
             ConnectionsManager.setProxySettings(true, target.settings);
+            for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) {
+                try {
+                    ConnectionsManager cm = ConnectionsManager.getInstance(a);
+                    if (cm != null) {
+                        cm.checkConnection();
+                        cm.resumeNetworkMaybe();
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
             NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.proxySettingsChanged);
         } catch (Throwable t) {
+            lastError = shortErr(t);
             FileLog.e("XtzWsProxy: failed to apply Telegram proxy", t);
         }
     }
@@ -353,9 +501,10 @@ public final class XtzWsProxy {
     }
 
     private static void handleClient(Socket client, byte[] secretBytes, ExecutorService pool) {
+        totalConnections.incrementAndGet();
         activeConnections.incrementAndGet();
         try {
-            client.setSoTimeout(CONNECT_TIMEOUT_MS);
+            client.setSoTimeout(CLIENT_HANDSHAKE_TIMEOUT_MS);
             InputStream clientIn = new BufferedInputStream(client.getInputStream(), 16384);
             OutputStream clientOut = client.getOutputStream();
 
@@ -364,6 +513,7 @@ public final class XtzWsProxy {
 
             HandshakeResult hr = parseClientHandshake(handshake, secretBytes);
             if (hr == null) {
+                lastError = "bad handshake";
                 return;
             }
 
@@ -374,6 +524,7 @@ public final class XtzWsProxy {
                 dc -= 10000;
             }
             if (dc <= 0 || dc > 250) {
+                lastError = "bad dc " + dc;
                 return;
             }
 
@@ -381,25 +532,29 @@ public final class XtzWsProxy {
             byte[] relayInit = generateRelayInit(hr.protoTag, dcIdx);
             CryptoCtx ctx = buildCryptoCtx(hr.decPrekeyAndIv, secretBytes, relayInit);
 
-            RawWebSocket ws = connectWebSocket(dc, hr.isMedia, isTest);
+            RawWebSocket ws = connectWebSocketSmart(dc, hr.isMedia, isTest);
             if (ws != null) {
                 wsConnections.incrementAndGet();
                 try {
                     ws.sendBinary(relayInit);
-                    bridgeWebSocket(client, clientIn, clientOut, ws, ctx, hr.protoInt, pool);
+                    bridgeWebSocket(client, clientIn, clientOut, ws, ctx, hr.protoInt);
                 } finally {
                     ws.closeQuietly();
                 }
                 return;
             }
 
-            // Direct TCP fallback when WS is unavailable
+            // Direct TCP fallback when WS and CF mirrors are all unavailable
             String fallbackIp = isTest ? DC_TEST_IPS.get(dc) : DC_FALLBACK_IPS.get(dc);
             if (fallbackIp != null) {
                 fallbackConnections.incrementAndGet();
-                bridgeTcpFallback(client, clientIn, clientOut, fallbackIp, 443, relayInit, ctx, pool);
+                lastRoute = "TCP";
+                bridgeTcpFallback(client, clientIn, clientOut, fallbackIp, 443, relayInit, ctx);
             }
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            if (running) {
+                lastError = shortErr(t);
+            }
         } finally {
             activeConnections.decrementAndGet();
             closeQuietly(client);
@@ -554,41 +709,236 @@ public final class XtzWsProxy {
         return list;
     }
 
-    private static RawWebSocket connectWebSocket(int dc, boolean isMedia, boolean isTest) {
+    private static RawWebSocket connectWebSocketSmart(int dc, boolean isMedia, boolean isTest) {
         String path = isTest ? "/apiws_test" : "/apiws";
-        List<String> domains = wsDomains(dc, isMedia);
-        String pinnedIp = isTest ? null : DC_WS_IPS.get(dc);
+        int mappedDc = (dc == 203) ? 2 : dc;
 
-        for (String domain : domains) {
-            if (pinnedIp != null) {
-                RawWebSocket ws = tryConnectWs(pinnedIp, domain, path);
-                if (ws != null) {
-                    return ws;
-                }
+        if (!isTest && preferCfOverDirect) {
+            RawWebSocket cf = connectCfProxy(mappedDc, path);
+            if (cf != null) {
+                return cf;
             }
-            RawWebSocket ws = tryConnectWs(domain, domain, path);
-            if (ws != null) {
-                return ws;
+            RawWebSocket direct = connectDirectTelegramWs(dc, isMedia, isTest, path);
+            if (direct != null) {
+                preferCfOverDirect = false;
+                return direct;
+            }
+            return null;
+        }
+
+        RawWebSocket direct = connectDirectTelegramWs(dc, isMedia, isTest, path);
+        if (direct != null) {
+            return direct;
+        }
+
+        if (!isTest) {
+            RawWebSocket cf = connectCfProxy(mappedDc, path);
+            if (cf != null) {
+                preferCfOverDirect = true;
+                return cf;
             }
         }
         return null;
     }
 
-    private static RawWebSocket tryConnectWs(String connectHost, String domain, String path) {
-        SSLSocket ssl = null;
+    private static RawWebSocket connectDirectTelegramWs(int dc, boolean isMedia, boolean isTest, String path) {
+        List<String> domains = wsDomains(dc, isMedia);
+        String[] pinnedIps = isTest ? null : DC_WS_IPS.get(dc);
+        boolean[] modes = preferFronting ? new boolean[] { true, false } : new boolean[] { false, true };
+
+        if (pinnedIps != null && pinnedIps.length > 0) {
+            // Try preferred mode on primary pinned IP first so connection stays < 300ms
+            for (boolean fronted : modes) {
+                for (String domain : domains) {
+                    RawWebSocket ws = tryConnectWs(
+                        pinnedIps[0],
+                        domain,
+                        path,
+                        fronted ? FRONTING_SNI : domain,
+                        true,
+                        WS_CONNECT_TIMEOUT_MS
+                    );
+                    if (ws != null) {
+                        preferFronting = fronted;
+                        lastRoute = fronted ? "WS-Front" : "WS-Direct";
+                        lastError = "";
+                        return ws;
+                    }
+                }
+            }
+            // Try secondary pinned IP if present (e.g. 149.154.167.99)
+            for (int i = 1; i < pinnedIps.length; i++) {
+                String domain = domains.get(domains.size() - 1);
+                for (boolean fronted : modes) {
+                    RawWebSocket ws = tryConnectWs(
+                        pinnedIps[i],
+                        domain,
+                        path,
+                        fronted ? FRONTING_SNI : domain,
+                        true,
+                        WS_CONNECT_TIMEOUT_MS
+                    );
+                    if (ws != null) {
+                        preferFronting = fronted;
+                        lastRoute = fronted ? "WS-Front2" : "WS-Direct2";
+                        lastError = "";
+                        return ws;
+                    }
+                }
+            }
+        }
+
+        // DNS fallback for unknown/test DCs
+        String primaryDomain = domains.get(domains.size() - 1);
+        RawWebSocket dnsWs = tryConnectWs(primaryDomain, primaryDomain, path, primaryDomain, true, WS_CONNECT_TIMEOUT_MS);
+        if (dnsWs != null) {
+            lastRoute = "WS-DNS";
+            lastError = "";
+            return dnsWs;
+        }
+        return null;
+    }
+
+    private static RawWebSocket connectCfProxy(int mappedDc, String path) {
+        if (mappedDc < 1 || mappedDc > 5 || cfDomains.isEmpty()) {
+            return null;
+        }
+        List<String> candidates = new ArrayList<>();
+        String pref = preferredCfDomain;
+        if (pref != null && !pref.isEmpty()) {
+            candidates.add(pref);
+        }
+        List<String> pool = new ArrayList<>(cfDomains);
+        Collections.shuffle(pool, RANDOM);
+        for (String d : pool) {
+            if (!d.equals(pref)) {
+                candidates.add(d);
+            }
+            if (candidates.size() >= 6) {
+                break;
+            }
+        }
+
+        boolean tlsFirst = preferCfTls;
+        for (int i = 0; i < candidates.size(); i++) {
+            String base = candidates.get(i);
+            String host = "kws" + mappedDc + "." + base;
+            // Alternate TLS (443) and plain WS (80) on retries in case carrier throttles CF TLS
+            boolean firstModeTls = (i == 0) ? tlsFirst : (i % 2 == 0 ? tlsFirst : !tlsFirst);
+            RawWebSocket ws = tryConnectWs(host, host, path, host, firstModeTls, CF_CONNECT_TIMEOUT_MS);
+            if (ws != null) {
+                preferredCfDomain = base;
+                preferCfTls = firstModeTls;
+                cfConnections.incrementAndGet();
+                lastRoute = firstModeTls ? "CF-TLS" : "CF-80";
+                lastError = "";
+                return ws;
+            }
+            if (i < 2) {
+                boolean altTls = !firstModeTls;
+                RawWebSocket wsAlt = tryConnectWs(host, host, path, host, altTls, CF_CONNECT_TIMEOUT_MS);
+                if (wsAlt != null) {
+                    preferredCfDomain = base;
+                    preferCfTls = altTls;
+                    cfConnections.incrementAndGet();
+                    lastRoute = altTls ? "CF-TLS" : "CF-80";
+                    lastError = "";
+                    return wsAlt;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static SSLSocketFactory getFrontingSocketFactory() {
+        SSLSocketFactory cached = frontingSocketFactory;
+        if (cached != null) {
+            return cached;
+        }
+        synchronized (XtzWsProxy.class) {
+            if (frontingSocketFactory != null) {
+                return frontingSocketFactory;
+            }
+            try {
+                TrustManagerFactory tmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
+                tmf.init((KeyStore) null);
+                X509TrustManager systemTm = null;
+                for (TrustManager tm : tmf.getTrustManagers()) {
+                    if (tm instanceof X509TrustManager) {
+                        systemTm = (X509TrustManager) tm;
+                        break;
+                    }
+                }
+                final X509TrustManager delegate = systemTm;
+                // Chain-validating TrustManager without SNI-vs-CN hostname mismatch check for SNI fronting
+                X509TrustManager chainOnlyTm = new X509TrustManager() {
+                    @Override
+                    public void checkClientTrusted(X509Certificate[] chain, String authType) throws java.security.cert.CertificateException {
+                        if (delegate != null) {
+                            delegate.checkClientTrusted(chain, authType);
+                        }
+                    }
+
+                    @Override
+                    public void checkServerTrusted(X509Certificate[] chain, String authType) throws java.security.cert.CertificateException {
+                        if (delegate != null) {
+                            delegate.checkServerTrusted(chain, authType);
+                        }
+                    }
+
+                    @Override
+                    public X509Certificate[] getAcceptedIssuers() {
+                        return delegate != null ? delegate.getAcceptedIssuers() : new X509Certificate[0];
+                    }
+                };
+                SSLContext sc = SSLContext.getInstance("TLS");
+                sc.init(null, new TrustManager[] { chainOnlyTm }, RANDOM);
+                frontingSocketFactory = sc.getSocketFactory();
+                return frontingSocketFactory;
+            } catch (Throwable t) {
+                return (SSLSocketFactory) SSLSocketFactory.getDefault();
+            }
+        }
+    }
+
+    private static RawWebSocket tryConnectWs(
+        String connectHost,
+        String domain,
+        String path,
+        String sni,
+        boolean secure,
+        int timeoutMs
+    ) {
+        Socket transport = null;
         try {
-            SSLSocketFactory factory = (SSLSocketFactory) SSLSocketFactory.getDefault();
             Socket raw = new Socket();
             raw.setTcpNoDelay(true);
-            raw.connect(new InetSocketAddress(connectHost, 443), CONNECT_TIMEOUT_MS);
-            ssl = (SSLSocket) factory.createSocket(raw, domain, 443, true);
-            ssl.setSoTimeout(CONNECT_TIMEOUT_MS);
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                SSLParameters params = ssl.getSSLParameters();
-                params.setServerNames(Collections.singletonList(new SNIHostName(domain)));
-                ssl.setSSLParameters(params);
+            raw.connect(new InetSocketAddress(connectHost, secure ? 443 : 80), timeoutMs);
+            if (secure) {
+                boolean fronted = sni != null && !sni.equalsIgnoreCase(domain);
+                SSLSocketFactory factory = fronted
+                    ? getFrontingSocketFactory()
+                    : (SSLSocketFactory) SSLSocketFactory.getDefault();
+                String sniHost = (sni != null && !sni.isEmpty()) ? sni : domain;
+                SSLSocket ssl = (SSLSocket) factory.createSocket(raw, sniHost, 443, true);
+                transport = ssl;
+                ssl.setSoTimeout(timeoutMs);
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                    try {
+                        SSLParameters params = ssl.getSSLParameters();
+                        params.setServerNames(Collections.singletonList(new SNIHostName(sniHost)));
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            params.setApplicationProtocols(new String[] { "http/1.1" });
+                        }
+                        ssl.setSSLParameters(params);
+                    } catch (Throwable ignored) {
+                    }
+                }
+                ssl.startHandshake();
+            } else {
+                transport = raw;
+                transport.setSoTimeout(timeoutMs);
             }
-            ssl.startHandshake();
 
             byte[] keyRaw = new byte[16];
             RANDOM.nextBytes(keyRaw);
@@ -602,14 +952,15 @@ public final class XtzWsProxy {
                 + "Sec-WebSocket-Version: 13\r\n"
                 + "Sec-WebSocket-Protocol: binary\r\n\r\n";
 
-            OutputStream out = ssl.getOutputStream();
+            OutputStream out = transport.getOutputStream();
             out.write(req.getBytes(StandardCharsets.US_ASCII));
             out.flush();
 
-            BufferedInputStream in = new BufferedInputStream(ssl.getInputStream(), 16384);
+            BufferedInputStream in = new BufferedInputStream(transport.getInputStream(), 16384);
             String statusLine = readHttpLine(in);
             if (statusLine == null || !statusLine.contains(" 101")) {
-                closeQuietly(ssl);
+                lastError = statusLine != null ? statusLine : "ws empty";
+                closeQuietly(transport);
                 return null;
             }
             // Drain remaining HTTP headers until blank line
@@ -619,12 +970,103 @@ public final class XtzWsProxy {
                     break;
                 }
             }
-            ssl.setSoTimeout(0);
-            return new RawWebSocket(ssl, in, out);
-        } catch (Throwable ignored) {
-            closeQuietly(ssl);
+            transport.setSoTimeout(0);
+            return new RawWebSocket(transport, in, out);
+        } catch (Throwable t) {
+            lastError = shortErr(t);
+            closeQuietly(transport);
             return null;
         }
+    }
+
+    private static void startCfDomainRefreshOnce() {
+        if (cfRefreshStarted) {
+            return;
+        }
+        cfRefreshStarted = true;
+        Thread t = new Thread(() -> {
+            try {
+                java.net.URL url = new java.net.URL(CFPROXY_DOMAINS_URL);
+                java.net.HttpURLConnection conn = (java.net.HttpURLConnection) url.openConnection();
+                conn.setConnectTimeout(6000);
+                conn.setReadTimeout(6000);
+                conn.setRequestProperty("User-Agent", "tg-ws-proxy");
+                if (conn.getResponseCode() == 200) {
+                    ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                    try (InputStream is = conn.getInputStream()) {
+                        byte[] buf = new byte[4096];
+                        int n;
+                        while ((n = is.read(buf)) > 0 && baos.size() < 65536) {
+                            baos.write(buf, 0, n);
+                        }
+                    }
+                    String text = new String(baos.toByteArray(), StandardCharsets.UTF_8);
+                    LinkedHashSet<String> fresh = new LinkedHashSet<>();
+                    for (String line : text.split("\n")) {
+                        String trimmed = line.trim();
+                        if (trimmed.isEmpty() || trimmed.startsWith("#")) continue;
+                        String decoded = decodeCfDomain(trimmed);
+                        if (isValidDomain(decoded)) {
+                            fresh.add(decoded);
+                        }
+                    }
+                    if (fresh.size() >= 3) {
+                        cfDomains.clear();
+                        cfDomains.addAll(fresh);
+                    }
+                }
+                conn.disconnect();
+            } catch (Throwable ignored) {
+            }
+        }, "XtzWsProxy-cf-refresh");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    private static String decodeCfDomain(String s) {
+        if (s == null || !s.endsWith(".com")) {
+            return s != null ? s : "";
+        }
+        String p = s.substring(0, s.length() - 4);
+        int n = 0;
+        for (int i = 0; i < p.length(); i++) {
+            char c = p.charAt(i);
+            if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) {
+                n++;
+            }
+        }
+        StringBuilder sb = new StringBuilder(p.length() + 6);
+        for (int i = 0; i < p.length(); i++) {
+            char c = p.charAt(i);
+            if (c >= 'a' && c <= 'z') {
+                sb.append((char) ('a' + ((c - 'a' - n) % 26 + 26) % 26));
+            } else if (c >= 'A' && c <= 'Z') {
+                sb.append((char) ('A' + ((c - 'A' - n) % 26 + 26) % 26));
+            } else {
+                sb.append(c);
+            }
+        }
+        sb.append(".co.uk");
+        return sb.toString().toLowerCase(Locale.US);
+    }
+
+    private static boolean isValidDomain(String d) {
+        if (d == null || d.length() < 4 || d.length() > 253) return false;
+        if (d.startsWith(".") || d.endsWith(".")) return false;
+        return d.indexOf('.') > 0;
+    }
+
+    private static String shortErr(Throwable t) {
+        if (t == null) return "";
+        String cls = t.getClass().getSimpleName();
+        String msg = t.getMessage();
+        if (msg == null || msg.isEmpty()) {
+            return cls;
+        }
+        if (msg.length() > 42) {
+            msg = msg.substring(0, 42);
+        }
+        return cls + ": " + msg;
     }
 
     private static void bridgeWebSocket(
@@ -633,8 +1075,7 @@ public final class XtzWsProxy {
         OutputStream clientOut,
         RawWebSocket ws,
         CryptoCtx ctx,
-        int protoInt,
-        ExecutorService pool
+        int protoInt
     ) {
         final MsgSplitter splitter = new MsgSplitter(protoInt);
         Thread downThread = new Thread(() -> {
@@ -648,6 +1089,9 @@ public final class XtzWsProxy {
                         continue;
                     }
                     byte[] plain = ctx.tgDec.update(payload);
+                    if (plain == null || plain.length == 0) {
+                        continue;
+                    }
                     byte[] enc = ctx.cltEnc.update(plain);
                     if (enc != null && enc.length > 0) {
                         clientOut.write(enc);
@@ -670,10 +1114,15 @@ public final class XtzWsProxy {
                 if (n <= 0) {
                     break;
                 }
-                byte[] chunk = new byte[n];
-                System.arraycopy(buf, 0, chunk, 0, n);
+                byte[] chunk = Arrays.copyOf(buf, n);
                 byte[] plain = ctx.cltDec.update(chunk);
+                if (plain == null || plain.length == 0) {
+                    continue;
+                }
                 byte[] tgCipher = ctx.tgEnc.update(plain);
+                if (tgCipher == null || tgCipher.length == 0) {
+                    continue;
+                }
                 List<byte[]> packets = splitter.split(tgCipher, plain);
                 for (byte[] pkt : packets) {
                     ws.sendBinary(pkt);
@@ -693,13 +1142,12 @@ public final class XtzWsProxy {
         String host,
         int port,
         byte[] relayInit,
-        CryptoCtx ctx,
-        ExecutorService pool
+        CryptoCtx ctx
     ) {
         Socket upstream = new Socket();
         try {
             upstream.setTcpNoDelay(true);
-            upstream.connect(new InetSocketAddress(host, port), CONNECT_TIMEOUT_MS);
+            upstream.connect(new InetSocketAddress(host, port), TCP_FALLBACK_TIMEOUT_MS);
             InputStream upIn = new BufferedInputStream(upstream.getInputStream(), 16384);
             OutputStream upOut = upstream.getOutputStream();
             upOut.write(relayInit);
@@ -712,9 +1160,12 @@ public final class XtzWsProxy {
                         int n = upIn.read(b);
                         if (n <= 0) break;
                         byte[] plain = ctx.tgDec.update(b, 0, n);
+                        if (plain == null || plain.length == 0) continue;
                         byte[] enc = ctx.cltEnc.update(plain);
-                        clientOut.write(enc);
-                        clientOut.flush();
+                        if (enc != null && enc.length > 0) {
+                            clientOut.write(enc);
+                            clientOut.flush();
+                        }
                     }
                 } catch (Throwable ignored) {
                 } finally {
@@ -730,11 +1181,15 @@ public final class XtzWsProxy {
                 int n = clientIn.read(b);
                 if (n <= 0) break;
                 byte[] plain = ctx.cltDec.update(b, 0, n);
+                if (plain == null || plain.length == 0) continue;
                 byte[] enc = ctx.tgEnc.update(plain);
-                upOut.write(enc);
-                upOut.flush();
+                if (enc != null && enc.length > 0) {
+                    upOut.write(enc);
+                    upOut.flush();
+                }
             }
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            lastError = shortErr(t);
         } finally {
             closeQuietly(upstream);
             closeQuietly(client);
@@ -947,7 +1402,6 @@ public final class XtzWsProxy {
 
     private static String readHttpLine(InputStream in) throws IOException {
         ByteArrayOutputStream baos = new ByteArrayOutputStream(128);
-        int prev = -1;
         while (true) {
             int b = in.read();
             if (b < 0) {
@@ -962,7 +1416,6 @@ public final class XtzWsProxy {
             if (baos.size() > 8192) {
                 throw new IOException("HTTP header line too long");
             }
-            prev = b;
         }
     }
 
