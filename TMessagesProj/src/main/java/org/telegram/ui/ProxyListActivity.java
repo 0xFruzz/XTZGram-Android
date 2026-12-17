@@ -91,6 +91,8 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
     private boolean useProxySettings;
 
     private int rowCount;
+    private int wsProxyRow;
+    private int wsProxyInfoRow;
     @Keep
     private int useProxyRow;
     private int useProxyShadowRow;
@@ -415,7 +417,18 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
         frameLayout.addView(listView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT, Gravity.TOP | Gravity.LEFT));
         listView.setAdapter(listAdapter);
         listView.setOnItemClickListener((view, position) -> {
-            if (position == useProxyRow) {
+            if (position == wsProxyRow) {
+                boolean next = !org.telegram.messenger.xtzgram.XtzConfig.isWsProxyEnabled();
+                org.telegram.messenger.xtzgram.XtzConfig.setWsProxyEnabled(next);
+                org.telegram.messenger.xtzgram.XtzWsProxy.syncWithConfig();
+                if (next) {
+                    useProxySettings = false;
+                }
+                if (view instanceof TextCheckCell) {
+                    ((TextCheckCell) view).setChecked(next);
+                }
+                updateRows(true);
+            } else if (position == useProxyRow) {
                 if (org.telegram.messenger.xtzgram.XtzConfig.isWsProxyEnabled()) {
                     if (getParentActivity() != null) {
                         new AlertDialog.Builder(getParentActivity())
@@ -631,6 +644,8 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
 
     private void updateRows(boolean notify) {
         rowCount = 0;
+        wsProxyRow = rowCount++;
+        wsProxyInfoRow = rowCount++;
         useProxyRow = rowCount++;
         if (useProxySettings && SharedConfig.currentProxy != null && SharedConfig.proxyList.size() > 1 && IS_PROXY_ROTATION_AVAILABLE) {
             rotationRow = rowCount++;
@@ -900,7 +915,12 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
                 }
                 case VIEW_TYPE_TEXT_CHECK: {
                     TextCheckCell checkCell = (TextCheckCell) holder.itemView;
-                    if (position == useProxyRow) {
+                    if (position == wsProxyRow) {
+                        boolean ru = LocaleController.getInstance().getCurrentLocaleInfo() != null
+                            && LocaleController.getInstance().getCurrentLocaleInfo().pluralLangCode != null
+                            && LocaleController.getInstance().getCurrentLocaleInfo().pluralLangCode.startsWith("ru");
+                        checkCell.setTextAndCheck(ru ? "Встроенный WS-Proxy (без VPN)" : "Built-in WS-Proxy (No VPN)", org.telegram.messenger.xtzgram.XtzConfig.isWsProxyEnabled(), false);
+                    } else if (position == useProxyRow) {
                         checkCell.setTextAndCheck(getString(R.string.UseProxySettings), useProxySettings, rotationRow != -1);
                     } else if (position == rotationRow) {
                         checkCell.setTextAndCheck(getString(R.string.UseProxyRotation), SharedConfig.proxyRotationEnabled, true);
@@ -909,7 +929,15 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
                 }
                 case VIEW_TYPE_INFO: {
                     TextInfoPrivacyCell cell = (TextInfoPrivacyCell) holder.itemView;
-                    if (position == rotationTimeoutInfoRow) {
+                    if (position == wsProxyInfoRow) {
+                        boolean ru = LocaleController.getInstance().getCurrentLocaleInfo() != null
+                            && LocaleController.getInstance().getCurrentLocaleInfo().pluralLangCode != null
+                            && LocaleController.getInstance().getCurrentLocaleInfo().pluralLangCode.startsWith("ru");
+                        String status = org.telegram.messenger.xtzgram.XtzWsProxy.getStatusText(ru);
+                        cell.setText(ru
+                            ? "Встроенный мост XTZGram (tg-ws-proxy) для входа и работы без VPN. Статус: " + status + ". Отключите его выше, чтобы включить сторонний MTProto/SOCKS5."
+                            : "Built-in XTZGram bridge (tg-ws-proxy) for login and messaging without VPN. Status: " + status + ". Disable above to use third-party MTProto/SOCKS5.");
+                    } else if (position == rotationTimeoutInfoRow) {
                         cell.setText(getString(R.string.ProxyRotationTimeoutInfo));
                     }
                     break;
@@ -955,7 +983,9 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
                 }
             } else if (holder.getItemViewType() == VIEW_TYPE_TEXT_CHECK && payloads.contains(PAYLOAD_CHECKED_CHANGED)) {
                 TextCheckCell checkCell = (TextCheckCell) holder.itemView;
-                if (position == useProxyRow) {
+                if (position == wsProxyRow) {
+                    checkCell.setChecked(org.telegram.messenger.xtzgram.XtzConfig.isWsProxyEnabled());
+                } else if (position == useProxyRow) {
                     checkCell.setChecked(useProxySettings);
                 } else if (position == rotationRow) {
                     checkCell.setChecked(SharedConfig.proxyRotationEnabled);
@@ -971,7 +1001,9 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
             if (viewType == VIEW_TYPE_TEXT_CHECK) {
                 TextCheckCell checkCell = (TextCheckCell) holder.itemView;
                 int position = holder.getAdapterPosition();
-                if (position == useProxyRow) {
+                if (position == wsProxyRow) {
+                    checkCell.setChecked(org.telegram.messenger.xtzgram.XtzConfig.isWsProxyEnabled());
+                } else if (position == useProxyRow) {
                     checkCell.setChecked(useProxySettings);
                 } else if (position == rotationRow) {
                     checkCell.setChecked(SharedConfig.proxyRotationEnabled);
@@ -982,7 +1014,7 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
         @Override
         public boolean isEnabled(RecyclerView.ViewHolder holder) {
             int position = holder.getAdapterPosition();
-            return position == useProxyRow || position == rotationRow || position == proxyAddRow || position == deleteAllRow || position >= proxyStartRow && position < proxyEndRow;
+            return position == wsProxyRow || position == useProxyRow || position == rotationRow || position == proxyAddRow || position == deleteAllRow || position >= proxyStartRow && position < proxyEndRow;
         }
 
         @Override
@@ -1024,7 +1056,11 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
         @Override
         public long getItemId(int position) {
             // Random stable ids, could be anything non-repeating
-            if (position == useProxyShadowRow) {
+            if (position == wsProxyRow) {
+                return -12;
+            } else if (position == wsProxyInfoRow) {
+                return -13;
+            } else if (position == useProxyShadowRow) {
                 return -1;
             } else if (position == proxyShadowRow) {
                 return -2;
@@ -1055,8 +1091,10 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
                 return VIEW_TYPE_SHADOW;
             } else if (position == proxyAddRow || position == deleteAllRow) {
                 return VIEW_TYPE_TEXT_SETTING;
-            } else if (position == useProxyRow || position == rotationRow) {
+            } else if (position == wsProxyRow || position == useProxyRow || position == rotationRow) {
                 return VIEW_TYPE_TEXT_CHECK;
+            } else if (position == wsProxyInfoRow) {
+                return VIEW_TYPE_INFO;
             } else if (position == connectionsHeaderRow) {
                 return VIEW_TYPE_HEADER;
             } else if (position == rotationTimeoutRow) {

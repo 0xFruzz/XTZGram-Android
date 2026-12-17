@@ -303,7 +303,7 @@ public final class XtzConfig {
     // --- Built-in WS-Proxy (Flowseal/tg-ws-proxy compatible) ---
 
     public static boolean isWsProxyEnabled() {
-        return getBool(KEY_WS_PROXY_ENABLED, false);
+        return getBool(KEY_WS_PROXY_ENABLED, true);
     }
 
     public static void setWsProxyEnabled(boolean v) {
