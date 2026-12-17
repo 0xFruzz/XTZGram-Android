@@ -2890,6 +2890,12 @@ public class LocaleController {
     }
 
     public static String formatShortNumber(int number, int[] rounded) {
+        if (org.telegram.messenger.xtzgram.XtzConfig.isDisableNumberRounding()) {
+            if (rounded != null) {
+                rounded[0] = number;
+            }
+            return AndroidUtilities.formatWholeNumber(number, 0);
+        }
         StringBuilder K = new StringBuilder();
         int lastDec = 0;
         int KCount = 0;

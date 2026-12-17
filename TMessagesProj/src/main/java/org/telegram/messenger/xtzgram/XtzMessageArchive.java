@@ -16,7 +16,12 @@ import org.telegram.messenger.UserObject;
 import org.telegram.tgnet.TLRPC;
 
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 public final class XtzMessageArchive {
 
@@ -91,6 +96,86 @@ public final class XtzMessageArchive {
 
     private final int currentAccount;
     private DbHelper helper;
+    private final Object indexLock = new Object();
+    private boolean indexLoaded = false;
+    private final Set<String> deletedKeys = new HashSet<>();
+    private final Map<String, Integer> editCounts = new HashMap<>();
+
+    private static String msgKey(long dialogId, int msgId) {
+        return dialogId + ":" + msgId;
+    }
+
+    private void ensureIndexLoaded() {
+        if (indexLoaded) {
+            return;
+        }
+        synchronized (indexLock) {
+            if (indexLoaded) {
+                return;
+            }
+            indexLoaded = true;
+            try {
+                SQLiteDatabase db = getDb();
+                if (db == null) {
+                    return;
+                }
+                try (Cursor c = db.rawQuery("SELECT dialog_id, msg_id, kind FROM entries", null)) {
+                    while (c.moveToNext()) {
+                        String key = msgKey(c.getLong(0), c.getInt(1));
+                        int kind = c.getInt(2);
+                        if (kind == KIND_DELETED) {
+                            deletedKeys.add(key);
+                        } else if (kind == KIND_EDIT) {
+                            Integer prev = editCounts.get(key);
+                            editCounts.put(key, prev == null ? 1 : prev + 1);
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    public boolean isDeleted(long dialogId, int msgId) {
+        ensureIndexLoaded();
+        synchronized (indexLock) {
+            return deletedKeys.contains(msgKey(dialogId, msgId));
+        }
+    }
+
+    public int getEditCount(long dialogId, int msgId) {
+        ensureIndexLoaded();
+        synchronized (indexLock) {
+            Integer v = editCounts.get(msgKey(dialogId, msgId));
+            return v != null ? v : 0;
+        }
+    }
+
+    public synchronized List<Entry> getEditHistory(long dialogId, int msgId) {
+        List<Entry> result = new ArrayList<>();
+        try {
+            SQLiteDatabase db = getDb();
+            if (db == null) {
+                return result;
+            }
+            try (Cursor c = db.rawQuery(
+                "SELECT id, dialog_id, msg_id, kind, sender_name, dialog_title, text, media_desc, original_date, saved_at " +
+                "FROM entries WHERE dialog_id = ? AND msg_id = ? AND kind = ? ORDER BY id DESC LIMIT 50",
+                new String[]{String.valueOf(dialogId), String.valueOf(msgId), String.valueOf(KIND_EDIT)}
+            )) {
+                while (c.moveToNext()) {
+                    result.add(new Entry(
+                        c.getLong(0), c.getLong(1), c.getInt(2), c.getInt(3),
+                        c.getString(4), c.getString(5), c.getString(6), c.getString(7),
+                        c.getInt(8), c.getLong(9)
+                    ));
+                }
+            }
+        } catch (Throwable e) {
+            FileLog.e(e);
+        }
+        return result;
+    }
 
     private XtzMessageArchive(int account) {
         this.currentAccount = account;
@@ -133,6 +218,10 @@ public final class XtzMessageArchive {
         if (TextUtils.isEmpty(text) && TextUtils.isEmpty(mediaDesc)) {
             return;
         }
+        ensureIndexLoaded();
+        synchronized (indexLock) {
+            deletedKeys.add(msgKey(dialogId, message.id));
+        }
         insertEntry(dialogId, message.id, KIND_DELETED, resolveSender(dialogId, message), resolveDialogTitle(dialogId), text, mediaDesc, message.date);
     }
 
@@ -151,6 +240,12 @@ public final class XtzMessageArchive {
         String mediaDesc = describeMedia(oldMessage.media);
         if (TextUtils.isEmpty(oldText) && TextUtils.isEmpty(mediaDesc)) {
             return;
+        }
+        ensureIndexLoaded();
+        synchronized (indexLock) {
+            String key = msgKey(dialogId, oldMessage.id);
+            Integer prev = editCounts.get(key);
+            editCounts.put(key, prev == null ? 1 : prev + 1);
         }
         insertEntry(dialogId, oldMessage.id, KIND_EDIT, resolveSender(dialogId, oldMessage), resolveDialogTitle(dialogId), oldText, mediaDesc, oldMessage.date);
     }
@@ -251,6 +346,11 @@ public final class XtzMessageArchive {
     }
 
     public synchronized void clearAll() {
+        synchronized (indexLock) {
+            deletedKeys.clear();
+            editCounts.clear();
+            indexLoaded = true;
+        }
         try {
             SQLiteDatabase db = getDb();
             if (db != null) {

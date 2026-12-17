@@ -1250,6 +1250,9 @@ public class ChatActivity extends BaseFragment implements
     public final static int OPTION_DELETE = 1;
     public final static int OPTION_FORWARD = 2;
     public final static int OPTION_COPY = 3;
+    public final static int OPTION_XTZ_EDIT_HISTORY = 9901;
+    public final static int OPTION_XTZ_DETAILS = 9902;
+    public final static int OPTION_XTZ_REPEAT = 9903;
     public final static int OPTION_SAVE_TO_GALLERY = 4;
     public final static int OPTION_APPLY_LOCALIZATION_OR_THEME = 5;
     public final static int OPTION_SHARE = 6;
@@ -35054,6 +35057,87 @@ public class ChatActivity extends BaseFragment implements
                 presentFragment(fragment);
                 break;
             }
+            case OPTION_XTZ_EDIT_HISTORY: {
+                if (selectedObject != null && selectedObject.messageOwner != null && getParentActivity() != null) {
+                    boolean xtzRu = LocaleController.getInstance().getCurrentLocaleInfo() != null
+                        && LocaleController.getInstance().getCurrentLocaleInfo().pluralLangCode != null
+                        && LocaleController.getInstance().getCurrentLocaleInfo().pluralLangCode.startsWith("ru");
+                    java.util.List<org.telegram.messenger.xtzgram.XtzMessageArchive.Entry> hist =
+                        org.telegram.messenger.xtzgram.XtzMessageArchive.getInstance(currentAccount)
+                            .getEditHistory(selectedObject.getDialogId(), selectedObject.getId());
+                    StringBuilder sb = new StringBuilder();
+                    sb.append(xtzRu ? "Текущая версия:\n" : "Current version:\n");
+                    sb.append(selectedObject.messageOwner.message != null ? selectedObject.messageOwner.message : "");
+                    java.text.SimpleDateFormat fmt = new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US);
+                    for (org.telegram.messenger.xtzgram.XtzMessageArchive.Entry e : hist) {
+                        sb.append("\n\n[").append(fmt.format(new java.util.Date(e.savedAt))).append("]\n");
+                        sb.append(!TextUtils.isEmpty(e.text) ? e.text : e.mediaDesc);
+                    }
+                    final String fullText = sb.toString();
+                    new AlertDialog.Builder(getParentActivity(), getResourceProvider())
+                        .setTitle(xtzRu ? "История изменений" : "Edit History")
+                        .setMessage(fullText)
+                        .setPositiveButton(LocaleController.getString(R.string.Copy), (d, w) -> {
+                            AndroidUtilities.addToClipboard(fullText);
+                            BulletinFactory.of(this).createCopyBulletin(LocaleController.getString(R.string.TextCopied)).show();
+                        })
+                        .setNegativeButton(LocaleController.getString(R.string.Close), null)
+                        .show();
+                }
+                break;
+            }
+            case OPTION_XTZ_DETAILS: {
+                if (selectedObject != null && selectedObject.messageOwner != null && getParentActivity() != null) {
+                    boolean xtzRu = LocaleController.getInstance().getCurrentLocaleInfo() != null
+                        && LocaleController.getInstance().getCurrentLocaleInfo().pluralLangCode != null
+                        && LocaleController.getInstance().getCurrentLocaleInfo().pluralLangCode.startsWith("ru");
+                    java.text.SimpleDateFormat fmt = new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US);
+                    StringBuilder sb = new StringBuilder();
+                    sb.append("Message ID: ").append(selectedObject.getId());
+                    sb.append("\n").append(xtzRu ? "Chat ID: " : "Chat ID: ").append(org.telegram.messenger.xtzgram.XtzConfig.displayId(selectedObject.getDialogId()));
+                    long fromId = selectedObject.getFromChatId();
+                    if (fromId != 0) {
+                        sb.append("\n").append(xtzRu ? "ID отправителя: " : "Sender ID: ").append(org.telegram.messenger.xtzgram.XtzConfig.displayId(fromId));
+                        if (fromId > 0 && org.telegram.messenger.xtzgram.XtzConfig.isShowRegDate()) {
+                            String reg = org.telegram.messenger.xtzgram.XtzConfig.estimateRegistrationDate(fromId, xtzRu);
+                            if (reg != null) {
+                                sb.append("\n").append(xtzRu ? "Дата рег. (прибл.): " : "Reg. Date (est.): ").append(reg);
+                            }
+                        }
+                    }
+                    sb.append("\n").append(xtzRu ? "Отправлено: " : "Sent: ").append(fmt.format(new java.util.Date((long) selectedObject.messageOwner.date * 1000L)));
+                    if (selectedObject.messageOwner.edit_date != 0) {
+                        sb.append("\n").append(xtzRu ? "Изменено: " : "Edited: ").append(fmt.format(new java.util.Date((long) selectedObject.messageOwner.edit_date * 1000L)));
+                    }
+                    if (!TextUtils.isEmpty(selectedObject.messageOwner.message)) {
+                        sb.append("\n").append(xtzRu ? "Символов: " : "Characters: ").append(selectedObject.messageOwner.message.length());
+                    }
+                    int editCnt = org.telegram.messenger.xtzgram.XtzMessageArchive.getInstance(currentAccount)
+                        .getEditCount(selectedObject.getDialogId(), selectedObject.getId());
+                    if (editCnt > 0) {
+                        sb.append("\n").append(xtzRu ? "Правок в архиве: " : "Archived edits: ").append(editCnt);
+                    }
+                    final String detailsText = sb.toString();
+                    new AlertDialog.Builder(getParentActivity(), getResourceProvider())
+                        .setTitle(xtzRu ? "Детали сообщения" : "Message Details")
+                        .setMessage(detailsText)
+                        .setPositiveButton(LocaleController.getString(R.string.Copy), (d, w) -> {
+                            AndroidUtilities.addToClipboard(detailsText);
+                            BulletinFactory.of(this).createCopyBulletin(LocaleController.getString(R.string.TextCopied)).show();
+                        })
+                        .setNegativeButton(LocaleController.getString(R.string.Close), null)
+                        .show();
+                }
+                break;
+            }
+            case OPTION_XTZ_REPEAT: {
+                if (selectedObject != null && selectedObject.messageOwner != null && !TextUtils.isEmpty(selectedObject.messageOwner.message)) {
+                    SendMessagesHelper.getInstance(currentAccount).sendMessage(
+                        SendMessagesHelper.SendMessageParams.of(selectedObject.messageOwner.message, dialog_id)
+                    );
+                }
+                break;
+            }
             case OPTION_COPY: {
                 final TL_iv.RichMessage copyRichMessage = selectedObject.messageOwner != null ? selectedObject.messageOwner.rich_message : null;
                 if (selectedObject.isDice()) {
@@ -47777,6 +47861,30 @@ public class ChatActivity extends BaseFragment implements
                     items.add(LocaleController.getString(R.string.Copy));
                     options.add(OPTION_COPY);
                     icons.add(R.drawable.msg_copy);
+                }
+                if (selectedObject != null && selectedObject.messageOwner != null) {
+                    boolean xtzRu = LocaleController.getInstance().getCurrentLocaleInfo() != null
+                        && LocaleController.getInstance().getCurrentLocaleInfo().pluralLangCode != null
+                        && LocaleController.getInstance().getCurrentLocaleInfo().pluralLangCode.startsWith("ru");
+                    if (org.telegram.messenger.xtzgram.XtzConfig.isSaveEditHistory()) {
+                        int xtzEditCount = org.telegram.messenger.xtzgram.XtzMessageArchive.getInstance(currentAccount)
+                            .getEditCount(selectedObject.getDialogId(), selectedObject.getId());
+                        if (xtzEditCount > 0) {
+                            items.add((xtzRu ? "История изменений (" : "Edit History (") + xtzEditCount + ")");
+                            options.add(OPTION_XTZ_EDIT_HISTORY);
+                            icons.add(R.drawable.msg_edit);
+                        }
+                    }
+                    if (org.telegram.messenger.xtzgram.XtzConfig.isShowMessageDetails()) {
+                        items.add(xtzRu ? "Детали сообщения" : "Message Details");
+                        options.add(OPTION_XTZ_DETAILS);
+                        icons.add(R.drawable.msg_info);
+                    }
+                    if (org.telegram.messenger.xtzgram.XtzConfig.isShowRepeatAction() && !TextUtils.isEmpty(selectedObject.messageOwner.message)) {
+                        items.add(xtzRu ? "Повторить" : "Repeat");
+                        options.add(OPTION_XTZ_REPEAT);
+                        icons.add(R.drawable.msg_forward);
+                    }
                 }
                 if (!isThreadChat() && chatMode != MODE_SCHEDULED && currentChat != null && primaryMessage != null && (currentChat.has_link || primaryMessage.hasReplies()) && currentChat.megagroup && primaryMessage.canViewThread()) {
                     if (primaryMessage.hasReplies()) {

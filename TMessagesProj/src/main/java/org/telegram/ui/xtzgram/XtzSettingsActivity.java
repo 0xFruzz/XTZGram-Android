@@ -30,6 +30,14 @@ public class XtzSettingsActivity extends UniversalFragment {
     private static final int ID_KEEP_VIEW_ONCE = 11;
     private static final int ID_HIDE_PHONE = 12;
     private static final int ID_SHOW_IDS = 13;
+    private static final int ID_STREAMER_MODE = 14;
+    private static final int ID_TIME_SECONDS = 15;
+    private static final int ID_DISABLE_ROUNDING = 16;
+    private static final int ID_HIDE_STORIES = 17;
+    private static final int ID_HIDE_SPONSORED = 18;
+    private static final int ID_SHOW_REG_DATE = 19;
+    private static final int ID_SHOW_DETAILS = 24;
+    private static final int ID_SHOW_REPEAT = 25;
 
     private static final int ID_THEME_BERRY_PLUM = 40;
     private static final int ID_THEME_DEFAULT_DARK = 41;
@@ -86,7 +94,7 @@ public class XtzSettingsActivity extends UniversalFragment {
             "Runs a local in-app MTProxy bridge on 127.0.0.1 tunneling MTProto over WebSocket (wss://kws*.web.telegram.org/apiws) with automatic TCP fallback. Works without VPN."
         )));
 
-        items.add(UItem.asHeader(tr("Оформление XTZGram", "XTZGram Appearance")));
+        items.add(UItem.asHeader(tr("Оформление и чаты XTZGram", "XTZGram Appearance & Chat")));
         items.add(UItem.asButton(
             ID_THEME_BERRY_PLUM,
             tr("Применить тему Berry Plum", "Apply Berry Plum Theme"),
@@ -96,13 +104,31 @@ public class XtzSettingsActivity extends UniversalFragment {
             ID_THEME_DEFAULT_DARK,
             tr("Вернуть стандартную тёмную тему", "Reset to Default Night Theme")
         ));
+        items.add(UItem.asCheck(ID_TIME_SECONDS, tr("Секунды во времени сообщений (HH:mm:ss)", "Show Seconds in Timestamps"))
+            .setChecked(XtzConfig.isTimeWithSeconds()));
+        items.add(UItem.asCheck(ID_DISABLE_ROUNDING, tr("Не округлять числа (12 483 вместо 12.4K)", "Disable Number Rounding"))
+            .setChecked(XtzConfig.isDisableNumberRounding()));
+        items.add(UItem.asCheck(ID_HIDE_STORIES, tr("Скрыть панель историй (Stories)", "Hide Stories Bar"))
+            .setChecked(XtzConfig.isHideStories()));
+        items.add(UItem.asCheck(ID_HIDE_SPONSORED, tr("Скрывать рекламу в каналах (Sponsored)", "Hide Sponsored Ads"))
+            .setChecked(XtzConfig.isHideSponsored()));
+        items.add(UItem.asShadow(tr(
+            "Фирменная палитра Berry Plum (#1E1418 / #D4607A) и настройки отображения чатов.",
+            "Signature XTZGram Berry Plum palette (#1E1418 / #D4607A) and chat display tweaks."
+        )));
+
+        items.add(UItem.asHeader(tr("Режим стримера и приватность", "Streamer Mode & Privacy")));
+        items.add(UItem.asCheck(ID_STREAMER_MODE, tr("Streamer Mode (маскировка номера, @ и ID)", "Streamer Mode"))
+            .setChecked(XtzConfig.isStreamerMode()));
         items.add(UItem.asCheck(ID_HIDE_PHONE, tr("Скрывать номер телефона", "Hide Phone Number"))
             .setChecked(XtzConfig.isHidePhoneNumber()));
         items.add(UItem.asCheck(ID_SHOW_IDS, tr("Показывать ID пользователей и чатов", "Show User & Chat IDs"))
             .setChecked(XtzConfig.isShowUserIds()));
+        items.add(UItem.asCheck(ID_SHOW_REG_DATE, tr("Примерная дата регистрации по ID", "Show Estimated Registration Date"))
+            .setChecked(XtzConfig.isShowRegDate()));
         items.add(UItem.asShadow(tr(
-            "Фирменная палитра Berry Plum (#1E1418 / #D4607A) и визуальная приватность профиля.",
-            "Signature XTZGram Berry Plum palette (#1E1418 / #D4607A) and profile privacy tweaks."
+            "Streamer Mode скрывает номер телефона везде, маскирует username и ID при демонстрации экрана.",
+            "Streamer Mode hides your phone number everywhere and masks usernames and IDs during screen sharing."
         )));
 
         items.add(UItem.asHeader(tr("Режим призрака", "Ghost Mode")));
@@ -130,9 +156,13 @@ public class XtzSettingsActivity extends UniversalFragment {
             .setChecked(XtzConfig.isAllowProtectedCopy()));
         items.add(UItem.asCheck(ID_KEEP_VIEW_ONCE, tr("Сохранять одноразовые медиа (TTL)", "Keep View-Once Media (TTL)"))
             .setChecked(XtzConfig.isKeepViewOnceMedia()));
+        items.add(UItem.asCheck(ID_SHOW_DETAILS, tr("«Детали сообщения» в меню чата", "Message Details in Context Menu"))
+            .setChecked(XtzConfig.isShowMessageDetails()));
+        items.add(UItem.asCheck(ID_SHOW_REPEAT, tr("«Повторить» в меню сообщения", "Repeat Message in Context Menu"))
+            .setChecked(XtzConfig.isShowRepeatAction()));
         items.add(UItem.asShadow(tr(
-            "Одноразовые фото/видео/ГС не сгорают при просмотре на этом устройстве.",
-            "View-once photos, videos and voice notes are kept locally without sending read-burn receipts."
+            "Одноразовые фото/видео/ГС не сгорают, а долгое нажатие на сообщение открывает детали, историю правок и повтор.",
+            "View-once media stays locally, and long-pressing a message gives Message Details, Edit History, and Repeat."
         )));
 
         items.add(UItem.asHeader(tr("Локальный архив сообщений", "Local Message Archive")));
@@ -235,6 +265,38 @@ public class XtzSettingsActivity extends UniversalFragment {
                 break;
             case ID_SHOW_IDS:
                 XtzConfig.setShowUserIds(!XtzConfig.isShowUserIds());
+                listView.adapter.update(true);
+                break;
+            case ID_STREAMER_MODE:
+                XtzConfig.setStreamerMode(!XtzConfig.isStreamerMode());
+                listView.adapter.update(true);
+                break;
+            case ID_TIME_SECONDS:
+                XtzConfig.setTimeWithSeconds(!XtzConfig.isTimeWithSeconds());
+                listView.adapter.update(true);
+                break;
+            case ID_DISABLE_ROUNDING:
+                XtzConfig.setDisableNumberRounding(!XtzConfig.isDisableNumberRounding());
+                listView.adapter.update(true);
+                break;
+            case ID_HIDE_STORIES:
+                XtzConfig.setHideStories(!XtzConfig.isHideStories());
+                listView.adapter.update(true);
+                break;
+            case ID_HIDE_SPONSORED:
+                XtzConfig.setHideSponsored(!XtzConfig.isHideSponsored());
+                listView.adapter.update(true);
+                break;
+            case ID_SHOW_REG_DATE:
+                XtzConfig.setShowRegDate(!XtzConfig.isShowRegDate());
+                listView.adapter.update(true);
+                break;
+            case ID_SHOW_DETAILS:
+                XtzConfig.setShowMessageDetails(!XtzConfig.isShowMessageDetails());
+                listView.adapter.update(true);
+                break;
+            case ID_SHOW_REPEAT:
+                XtzConfig.setShowRepeatAction(!XtzConfig.isShowRepeatAction());
                 listView.adapter.update(true);
                 break;
             case ID_SAVE_DELETED:

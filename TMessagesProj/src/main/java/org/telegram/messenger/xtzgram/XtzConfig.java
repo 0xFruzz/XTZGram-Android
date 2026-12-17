@@ -28,6 +28,15 @@ public final class XtzConfig {
     public static final String KEY_WS_PROXY_PORT = "ws_proxy_port";
     public static final String KEY_WS_PROXY_SECRET = "ws_proxy_secret";
 
+    public static final String KEY_STREAMER_MODE = "streamer_mode";
+    public static final String KEY_TIME_WITH_SECONDS = "time_with_seconds";
+    public static final String KEY_DISABLE_NUMBER_ROUNDING = "disable_number_rounding";
+    public static final String KEY_HIDE_STORIES = "hide_stories";
+    public static final String KEY_HIDE_SPONSORED = "hide_sponsored";
+    public static final String KEY_SHOW_MESSAGE_DETAILS = "show_message_details";
+    public static final String KEY_SHOW_REPEAT_ACTION = "show_repeat_action";
+    public static final String KEY_SHOW_REG_DATE = "show_reg_date";
+
     private static volatile SharedPreferences prefs;
 
     private XtzConfig() {
@@ -161,6 +170,10 @@ public final class XtzConfig {
         return getBool(KEY_HIDE_PHONE, false);
     }
 
+    public static boolean effectiveHidePhone() {
+        return isHidePhoneNumber() || isStreamerMode();
+    }
+
     public static void setHidePhoneNumber(boolean v) {
         setBool(KEY_HIDE_PHONE, v);
     }
@@ -171,6 +184,120 @@ public final class XtzConfig {
 
     public static void setShowUserIds(boolean v) {
         setBool(KEY_SHOW_USER_IDS, v);
+    }
+
+    // --- Phase 3 Desktop parity toggles ---
+
+    public static boolean isStreamerMode() {
+        return getBool(KEY_STREAMER_MODE, false);
+    }
+
+    public static void setStreamerMode(boolean v) {
+        setBool(KEY_STREAMER_MODE, v);
+    }
+
+    public static boolean isTimeWithSeconds() {
+        return getBool(KEY_TIME_WITH_SECONDS, false);
+    }
+
+    public static void setTimeWithSeconds(boolean v) {
+        setBool(KEY_TIME_WITH_SECONDS, v);
+    }
+
+    public static boolean isDisableNumberRounding() {
+        return getBool(KEY_DISABLE_NUMBER_ROUNDING, false);
+    }
+
+    public static void setDisableNumberRounding(boolean v) {
+        setBool(KEY_DISABLE_NUMBER_ROUNDING, v);
+    }
+
+    public static boolean isHideStories() {
+        return getBool(KEY_HIDE_STORIES, false);
+    }
+
+    public static void setHideStories(boolean v) {
+        setBool(KEY_HIDE_STORIES, v);
+    }
+
+    public static boolean isHideSponsored() {
+        return getBool(KEY_HIDE_SPONSORED, true);
+    }
+
+    public static void setHideSponsored(boolean v) {
+        setBool(KEY_HIDE_SPONSORED, v);
+    }
+
+    public static boolean isShowMessageDetails() {
+        return getBool(KEY_SHOW_MESSAGE_DETAILS, true);
+    }
+
+    public static void setShowMessageDetails(boolean v) {
+        setBool(KEY_SHOW_MESSAGE_DETAILS, v);
+    }
+
+    public static boolean isShowRepeatAction() {
+        return getBool(KEY_SHOW_REPEAT_ACTION, false);
+    }
+
+    public static void setShowRepeatAction(boolean v) {
+        setBool(KEY_SHOW_REPEAT_ACTION, v);
+    }
+
+    public static boolean isShowRegDate() {
+        return getBool(KEY_SHOW_REG_DATE, true);
+    }
+
+    public static void setShowRegDate(boolean v) {
+        setBool(KEY_SHOW_REG_DATE, v);
+    }
+
+    public static String displayId(long id) {
+        String raw = String.valueOf(id);
+        if (isStreamerMode() && raw.length() > 4) {
+            return raw.substring(0, 2) + "••••" + raw.substring(raw.length() - 2);
+        }
+        return raw;
+    }
+
+    public static String formatTimeWithSeconds(int timestampSeconds) {
+        java.text.SimpleDateFormat sdf = new java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US);
+        return sdf.format(new java.util.Date((long) timestampSeconds * 1000L));
+    }
+
+    public static String estimateRegistrationDate(long userId, boolean ru) {
+        if (userId <= 0) {
+            return null;
+        }
+        final long[] ids = {
+            1_000_000L, 50_000_000L, 100_000_000L, 200_000_000L, 350_000_000L,
+            500_000_000L, 750_000_000L, 1_000_000_000L, 1_500_000_000L, 2_000_000_000L,
+            5_000_000_000L, 5_500_000_000L, 6_000_000_000L, 6_800_000_000L,
+            7_500_000_000L, 8_200_000_000L, 9_000_000_000L
+        };
+        final int[] months = {
+            2013 * 12 + 8, 2014 * 12 + 6, 2015 * 12 + 4, 2016 * 12 + 2, 2017 * 12 + 1,
+            2017 * 12 + 11, 2018 * 12 + 11, 2019 * 12 + 10, 2020 * 12 + 11, 2021 * 12 + 9,
+            2022 * 12 + 1, 2022 * 12 + 9, 2023 * 12 + 5, 2024 * 12 + 1,
+            2024 * 12 + 10, 2025 * 12 + 8, 2026 * 12 + 6
+        };
+        int monthIndex = months[months.length - 1];
+        if (userId <= ids[0]) {
+            monthIndex = months[0];
+        } else {
+            for (int i = 0; i < ids.length - 1; i++) {
+                if (userId >= ids[i] && userId <= ids[i + 1]) {
+                    double t = (double) (userId - ids[i]) / (double) Math.max(1L, ids[i + 1] - ids[i]);
+                    monthIndex = months[i] + (int) Math.round((months[i + 1] - months[i]) * t);
+                    break;
+                }
+            }
+        }
+        int year = (monthIndex - 1) / 12;
+        int month = ((monthIndex - 1) % 12) + 1;
+        String[] ruNames = {"янв", "фев", "мар", "апр", "май", "июн", "июл", "авг", "сен", "окт", "ноя", "дек"};
+        String[] enNames = {"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+        return "~" + (ru ? ruNames[month - 1] : enNames[month - 1]) + " " + year;
     }
 
     // --- Built-in WS-Proxy (Flowseal/tg-ws-proxy compatible) ---

@@ -15646,7 +15646,9 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
                 }
                 return LocaleController.formatPmEditedDate(editDate);
             }
-            return getString(R.string.EditedMessage) + " " + LocaleController.getInstance().getFormatterDay().format((long) (message.messageOwner.date) * 1000);
+            return getString(R.string.EditedMessage) + " " + (org.telegram.messenger.xtzgram.XtzConfig.isTimeWithSeconds()
+                ? org.telegram.messenger.xtzgram.XtzConfig.formatTimeWithSeconds(message.messageOwner.date)
+                : LocaleController.getInstance().getFormatterDay().format((long) (message.messageOwner.date) * 1000));
         } else if (current.isSaved && current.messageOwner.fwd_from != null && (current.messageOwner.fwd_from.date != 0 || current.messageOwner.fwd_from.saved_date != 0)
                 // A widget keeps its time alone in Saved Messages: the pill over its corner stays short.
                 && !(MessageObject.getMedia(current.messageOwner) instanceof TLRPC.TL_messageMediaWidget)) {
@@ -15656,7 +15658,9 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
             }
             return LocaleController.formatSeenDate(date);
         }
-        return LocaleController.getInstance().getFormatterDay().format((long) (message.messageOwner.date) * 1000);
+        return org.telegram.messenger.xtzgram.XtzConfig.isTimeWithSeconds()
+            ? org.telegram.messenger.xtzgram.XtzConfig.formatTimeWithSeconds(message.messageOwner.date)
+            : LocaleController.getInstance().getFormatterDay().format((long) (message.messageOwner.date) * 1000);
     }
 
     void measureTime(MessageObject messageObject) {
@@ -15726,6 +15730,17 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
             }
         }
         timeString = timeString(currentMessageObject, messageObject, edited, currentMessagesGroup != null ? currentMessagesGroup.getMaxEditDate() : messageObject.messageOwner.edit_date);
+        if (org.telegram.messenger.xtzgram.XtzConfig.isSaveEditHistory() && messageObject != null && messageObject.messageOwner != null) {
+            int xtzEdits = org.telegram.messenger.xtzgram.XtzMessageArchive.getInstance(currentAccount).getEditCount(messageObject.getDialogId(), messageObject.getId());
+            if (xtzEdits > 0) {
+                timeString = "(" + xtzEdits + ") " + timeString;
+            }
+        }
+        if (org.telegram.messenger.xtzgram.XtzConfig.isSaveDeletedMessages() && messageObject != null && messageObject.messageOwner != null) {
+            if (org.telegram.messenger.xtzgram.XtzMessageArchive.getInstance(currentAccount).isDeleted(messageObject.getDialogId(), messageObject.getId())) {
+                timeString = "🗑 " + timeString;
+            }
+        }
         if (currentMessageObject.messageOwner.video_processing_pending) {
             timeString = formatString(R.string.ScheduledTimeApprox, timeString);
         }

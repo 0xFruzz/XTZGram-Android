@@ -248,6 +248,9 @@ public class StoriesController {
     }
 
     public boolean hasStories(long dialogId) {
+        if (org.telegram.messenger.xtzgram.XtzConfig.isHideStories()) {
+            return false;
+        }
         if (dialogId == 0) {
             return false;
         }
@@ -281,6 +284,9 @@ public class StoriesController {
     }
 
     public boolean hasStories() {
+        if (org.telegram.messenger.xtzgram.XtzConfig.isHideStories()) {
+            return false;
+        }
         return (dialogListStories != null && dialogListStories.size() > 0) || hasSelfStories();
     }
 

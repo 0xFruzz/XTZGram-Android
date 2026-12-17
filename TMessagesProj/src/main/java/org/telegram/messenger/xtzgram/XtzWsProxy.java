@@ -115,6 +115,25 @@ public final class XtzWsProxy {
         return wsConnections.get();
     }
 
+    public static boolean isInternalProxy(SharedConfig.ProxyInfo info) {
+        if (info == null || info.settings == null) {
+            return false;
+        }
+        if (!"127.0.0.1".equals(info.settings.getAddress())) {
+            return false;
+        }
+        String secret = info.settings.getSecret();
+        if (secret == null || !secret.startsWith("dd")) {
+            return false;
+        }
+        String expected = "dd" + XtzConfig.getOrCreateWsProxySecret();
+        if (expected.equalsIgnoreCase(secret)) {
+            return true;
+        }
+        int p = info.settings.getPort();
+        return p == DEFAULT_PORT || p == XtzConfig.getWsProxyPort() || (boundPort > 0 && p == boundPort);
+    }
+
     public static String getStatusText(boolean ru) {
         if (!running) {
             return ru ? "Выключен" : "Stopped";
@@ -279,14 +298,30 @@ public final class XtzWsProxy {
     private static void disableOurTelegramProxy(String secretHex) {
         try {
             SharedConfig.loadProxyList();
+            ArrayList<SharedConfig.ProxyInfo> toRemove = new ArrayList<>();
+            for (SharedConfig.ProxyInfo info : SharedConfig.proxyList) {
+                if (isInternalProxy(info) || ("127.0.0.1".equals(info.settings.getAddress())
+                    && info.settings.getSecret() != null && !secretHex.isEmpty()
+                    && info.settings.getSecret().endsWith(secretHex))) {
+                    toRemove.add(info);
+                }
+            }
+            for (SharedConfig.ProxyInfo stale : toRemove) {
+                SharedConfig.proxyList.remove(stale);
+            }
             SharedConfig.ProxyInfo cur = SharedConfig.currentProxy;
-            if (cur != null && "127.0.0.1".equals(cur.settings.getAddress())
+            boolean activeIsOurs = isInternalProxy(cur) || (cur != null && "127.0.0.1".equals(cur.settings.getAddress())
                 && cur.settings.getSecret() != null
-                && (secretHex.isEmpty() || cur.settings.getSecret().endsWith(secretHex))) {
+                && (secretHex.isEmpty() || cur.settings.getSecret().endsWith(secretHex)));
+            if (activeIsOurs) {
+                SharedConfig.currentProxy = null;
                 SharedPreferences.Editor editor = MessagesController.getGlobalMainSettings().edit();
                 editor.putBoolean("proxy_enabled", false);
                 editor.apply();
                 ConnectionsManager.setProxySettings(false, null);
+            }
+            if (activeIsOurs || !toRemove.isEmpty()) {
+                SharedConfig.saveProxyList();
                 NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.proxySettingsChanged);
             }
         } catch (Throwable t) {

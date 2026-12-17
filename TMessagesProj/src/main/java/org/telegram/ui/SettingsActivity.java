@@ -529,7 +529,7 @@ public class SettingsActivity extends BaseFragment implements NotificationCenter
         titleView.setText(UserObject.getUserName(user));
         final StringBuilder sb = new StringBuilder();
         if (user != null) {
-            if (org.telegram.messenger.xtzgram.XtzConfig.isHidePhoneNumber()) {
+            if (org.telegram.messenger.xtzgram.XtzConfig.effectiveHidePhone()) {
                 sb.append("XTZGram");
             } else {
                 sb.append(PhoneFormat.getInstance().format("+" + user.phone));
@@ -537,10 +537,10 @@ public class SettingsActivity extends BaseFragment implements NotificationCenter
         }
         final String username = UserObject.getPublicUsername(user);
         if (username != null) {
-            sb.append(" • @").append(username);
+            sb.append(" • ").append(org.telegram.messenger.xtzgram.XtzConfig.isStreamerMode() ? "@••••••" : ("@" + username));
         }
         if (user != null && org.telegram.messenger.xtzgram.XtzConfig.isShowUserIds()) {
-            sb.append(" • ID: ").append(user.id);
+            sb.append(" • ID: ").append(org.telegram.messenger.xtzgram.XtzConfig.displayId(user.id));
         }
         subtitleView.setText(sb);
 
@@ -803,8 +803,9 @@ public class SettingsActivity extends BaseFragment implements NotificationCenter
 
         String xtzSubtitle = (org.telegram.messenger.xtzgram.XtzConfig.isWsProxyEnabled() ? "WS-Proxy ON • " : "")
             + (org.telegram.messenger.xtzgram.XtzConfig.isGhostModeEnabled() ? "Ghost ON • " : "")
-            + "WS-Proxy, Ghost, Berry Plum, Archive";
-        items.add(SettingCell.Factory.of(99, 0xFFE0809A, 0xFFD4607A, R.drawable.settings_features, "XTZGram", xtzSubtitle));
+            + (org.telegram.messenger.xtzgram.XtzConfig.isStreamerMode() ? "Stream ON • " : "")
+            + "WS-Proxy, Ghost, Streamer, Berry Plum";
+        items.add(SettingCell.Factory.of(99, 0xFFCE5777, 0xFF6E2440, R.drawable.xtz_settings_glyph, "XTZGram", xtzSubtitle));
         items.add(UItem.asShadow(null));
 
         items.add(SettingCell.Factory.of(1, IconBackgroundColors.BLUE.top, IconBackgroundColors.BLUE.bottom, R.drawable.settings_account, getString(R.string.SettingsAccount), getString(R.string.SettingsAccountInfo)));

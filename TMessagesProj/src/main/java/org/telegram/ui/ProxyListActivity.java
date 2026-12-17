@@ -416,7 +416,17 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
         listView.setAdapter(listAdapter);
         listView.setOnItemClickListener((view, position) -> {
             if (position == useProxyRow) {
-                if (SharedConfig.currentProxy == null) {
+                if (org.telegram.messenger.xtzgram.XtzConfig.isWsProxyEnabled()) {
+                    if (getParentActivity() != null) {
+                        new AlertDialog.Builder(getParentActivity())
+                            .setTitle("WS-Proxy (XTZGram)")
+                            .setMessage("Built-in WS-Proxy is active. Disable it in XTZGram settings before enabling MTProto or another proxy.")
+                            .setPositiveButton(getString(R.string.OK), null)
+                            .show();
+                    }
+                    return;
+                }
+                if (SharedConfig.currentProxy == null || org.telegram.messenger.xtzgram.XtzWsProxy.isInternalProxy(SharedConfig.currentProxy)) {
                     if (!proxyList.isEmpty()) {
                         SharedConfig.currentProxy = proxyList.get(0);
 
@@ -464,6 +474,16 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
             } else if (position >= proxyStartRow && position < proxyEndRow) {
                 if (!selectedItems.isEmpty()) {
                     listAdapter.toggleSelected(position);
+                    return;
+                }
+                if (org.telegram.messenger.xtzgram.XtzConfig.isWsProxyEnabled()) {
+                    if (getParentActivity() != null) {
+                        new AlertDialog.Builder(getParentActivity())
+                            .setTitle("WS-Proxy (XTZGram)")
+                            .setMessage("Built-in WS-Proxy is active. Disable it in XTZGram settings before enabling MTProto or another proxy.")
+                            .setPositiveButton(getString(R.string.OK), null)
+                            .show();
+                    }
                     return;
                 }
                 SharedConfig.ProxyInfo info = proxyList.get(position - proxyStartRow);
@@ -635,7 +655,14 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
 
         if (notify) {
             proxyList.clear();
-            proxyList.addAll(SharedConfig.proxyList);
+            for (SharedConfig.ProxyInfo pi : SharedConfig.proxyList) {
+                if (!org.telegram.messenger.xtzgram.XtzWsProxy.isInternalProxy(pi)) {
+                    proxyList.add(pi);
+                }
+            }
+            if (org.telegram.messenger.xtzgram.XtzConfig.isWsProxyEnabled() || org.telegram.messenger.xtzgram.XtzWsProxy.isInternalProxy(SharedConfig.currentProxy)) {
+                useProxySettings = false;
+            }
 
             boolean checking = false;
             if (!wasCheckedAllList) {
