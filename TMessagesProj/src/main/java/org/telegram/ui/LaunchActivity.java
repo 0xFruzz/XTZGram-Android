@@ -6257,12 +6257,17 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
                         }
                         localeDialog = null;
                     } else if (dialog == proxyErrorDialog) {
-                        SharedPreferences preferences = MessagesController.getGlobalMainSettings();
-                        SharedPreferences.Editor editor = MessagesController.getGlobalMainSettings().edit();
-                        editor.putBoolean("proxy_enabled", false);
-                        editor.commit();
-                        ConnectionsManager.setProxySettings(false, null);
-                        NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.proxySettingsChanged);
+                        if (org.telegram.messenger.xtzgram.XtzConfig.isWsProxyEnabled()
+                                && org.telegram.messenger.xtzgram.XtzWsProxy.isInternalProxy(SharedConfig.currentProxy)) {
+                            org.telegram.messenger.xtzgram.XtzWsProxy.onProxyErrorRecovery();
+                        } else {
+                            SharedPreferences preferences = MessagesController.getGlobalMainSettings();
+                            SharedPreferences.Editor editor = MessagesController.getGlobalMainSettings().edit();
+                            editor.putBoolean("proxy_enabled", false);
+                            editor.commit();
+                            ConnectionsManager.setProxySettings(false, null);
+                            NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.proxySettingsChanged);
+                        }
                         proxyErrorDialog = null;
                     }
                 }
@@ -7468,6 +7473,11 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
         } else if (id == NotificationCenter.needShowAlert) {
             final Integer reason = (Integer) args[0];
             if (reason == 6 || reason == 3 && proxyErrorDialog != null) {
+                return;
+            } else if (reason == 3
+                    && org.telegram.messenger.xtzgram.XtzConfig.isWsProxyEnabled()
+                    && org.telegram.messenger.xtzgram.XtzWsProxy.isInternalProxy(SharedConfig.currentProxy)) {
+                org.telegram.messenger.xtzgram.XtzWsProxy.onProxyErrorRecovery();
                 return;
             } else if (reason == 4) {
                 showTosActivity(account, (TLRPC.TL_help_termsOfService) args[1]);

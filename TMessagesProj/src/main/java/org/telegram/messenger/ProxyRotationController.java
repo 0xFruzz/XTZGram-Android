@@ -20,6 +20,11 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
 
     private boolean isCurrentlyChecking;
     private Runnable checkProxyAndSwitchRunnable = () -> {
+        if (org.telegram.messenger.xtzgram.XtzConfig.isWsProxyEnabled()
+                && org.telegram.messenger.xtzgram.XtzWsProxy.isInternalProxy(SharedConfig.currentProxy)) {
+            isCurrentlyChecking = false;
+            return;
+        }
         isCurrentlyChecking = true;
 
         int currentAccount = UserConfig.selectedAccount;
@@ -62,6 +67,10 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
         if (!SharedConfig.proxyRotationEnabled) {
             return;
         }
+        if (org.telegram.messenger.xtzgram.XtzConfig.isWsProxyEnabled()
+                && org.telegram.messenger.xtzgram.XtzWsProxy.isInternalProxy(SharedConfig.currentProxy)) {
+            return;
+        }
 
         List<SharedConfig.ProxyInfo> sortedList = new ArrayList<>(SharedConfig.proxyList);
         Collections.sort(sortedList, (o1, o2) -> Long.compare(o1.ping, o2.ping));
@@ -97,11 +106,22 @@ public class ProxyRotationController implements NotificationCenter.NotificationC
             if (!SharedConfig.isProxyEnabled() || !SharedConfig.proxyRotationEnabled || SharedConfig.proxyList.size() <= 1 || !isCurrentlyChecking) {
                 return;
             }
+            if (org.telegram.messenger.xtzgram.XtzConfig.isWsProxyEnabled()
+                    && org.telegram.messenger.xtzgram.XtzWsProxy.isInternalProxy(SharedConfig.currentProxy)) {
+                isCurrentlyChecking = false;
+                return;
+            }
 
             switchToAvailable();
         } else if (id == NotificationCenter.proxySettingsChanged) {
             AndroidUtilities.cancelRunOnUIThread(checkProxyAndSwitchRunnable);
         } else if (id == NotificationCenter.didUpdateConnectionState && account == UserConfig.selectedAccount) {
+            if (org.telegram.messenger.xtzgram.XtzConfig.isWsProxyEnabled()
+                    && org.telegram.messenger.xtzgram.XtzWsProxy.isInternalProxy(SharedConfig.currentProxy)) {
+                AndroidUtilities.cancelRunOnUIThread(checkProxyAndSwitchRunnable);
+                isCurrentlyChecking = false;
+                return;
+            }
             if (!SharedConfig.isProxyEnabled() && !SharedConfig.proxyRotationEnabled || SharedConfig.proxyList.size() <= 1) {
                 return;
             }

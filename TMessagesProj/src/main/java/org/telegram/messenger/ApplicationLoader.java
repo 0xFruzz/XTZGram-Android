@@ -62,6 +62,10 @@ public class ApplicationLoader extends Application {
     private static ConnectivityManager connectivityManager;
     private static volatile boolean applicationInited = false;
     private static volatile  ConnectivityManager.NetworkCallback networkCallback;
+    private static volatile long lastDefaultNetworkHandle = 0;
+    private static volatile long networkCallbackRegisteredAtMs = 0;
+    private static volatile boolean defaultNetworkLost = false;
+    private static volatile int lastBroadcastNetworkType = -2;
     private static long lastNetworkCheckTypeTime;
     private static int lastKnownNetworkType = -1;
 
@@ -214,6 +218,15 @@ public class ApplicationLoader extends Application {
                     }
 
                     boolean isSlow = isConnectionSlow();
+                    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) {
+                        int netType = currentNetworkInfo != null && currentNetworkInfo.isConnected() ? currentNetworkInfo.getType() : -1;
+                        int prevType = lastBroadcastNetworkType;
+                        lastBroadcastNetworkType = netType;
+                        if (prevType != -2 && prevType != netType) {
+                            boolean switched = (prevType != -1 && netType != -1);
+                            org.telegram.messenger.xtzgram.XtzWsProxy.onNetworkChanged(netType != -1, switched);
+                        }
+                    }
                     for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) {
                         ConnectionsManager.getInstance(a).checkConnection();
                         FileLoader.getInstance(a).onNetworkChanged(isSlow);
@@ -267,6 +280,7 @@ public class ApplicationLoader extends Application {
         }
 
         ApplicationLoader app = (ApplicationLoader) ApplicationLoader.applicationContext;
+        ensureCurrentNetworkGet(true);
         org.telegram.messenger.xtzgram.XtzWsProxy.syncWithConfig();
         app.initPushServices();
         if (BuildVars.LOGS_ENABLED) {
@@ -355,6 +369,7 @@ public class ApplicationLoader extends Application {
                 if (wasInBackground) {
                     ensureCurrentNetworkGet(true);
                     SimBindController.onAppForeground();
+                    org.telegram.messenger.xtzgram.XtzWsProxy.onAppForeground();
                 }
             }
 
@@ -364,6 +379,7 @@ public class ApplicationLoader extends Application {
                 super.onActivityStopped(activity);
                 if (!wasInBackground && isBackground()) {
                     SimBindController.onAppBackground();
+                    org.telegram.messenger.xtzgram.XtzWsProxy.onAppBackground();
                 }
             }
         };
@@ -467,10 +483,46 @@ public class ApplicationLoader extends Application {
                 currentNetworkInfo = connectivityManager.getActiveNetworkInfo();
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                     if (networkCallback == null) {
+                        networkCallbackRegisteredAtMs = SystemClock.elapsedRealtime();
                         networkCallback = new ConnectivityManager.NetworkCallback() {
                             @Override
                             public void onAvailable(@NonNull Network network) {
                                 lastKnownNetworkType = -1;
+                                try {
+                                    if (connectivityManager != null) {
+                                        currentNetworkInfo = connectivityManager.getActiveNetworkInfo();
+                                    }
+                                } catch (Throwable ignore) {
+                                }
+                                long handle = network.getNetworkHandle();
+                                long prev = lastDefaultNetworkHandle;
+                                boolean wasLost = defaultNetworkLost;
+                                lastDefaultNetworkHandle = handle;
+                                defaultNetworkLost = false;
+                                boolean cameOnlineAfterOfflineStart = (prev == 0
+                                    && (SystemClock.elapsedRealtime() - networkCallbackRegisteredAtMs) > 1500L);
+                                if (cameOnlineAfterOfflineStart || (prev != 0 && (handle != prev || wasLost))) {
+                                    boolean switched = (prev != 0 && handle != prev);
+                                    org.telegram.messenger.xtzgram.XtzWsProxy.onNetworkChanged(true, switched);
+                                    AndroidUtilities.runOnUIThread(() -> {
+                                        for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) {
+                                            try {
+                                                ConnectionsManager.getInstance(a).checkConnection();
+                                            } catch (Throwable ignored) {
+                                            }
+                                        }
+                                    });
+                                }
+                            }
+
+                            @Override
+                            public void onLost(@NonNull Network network) {
+                                lastKnownNetworkType = -1;
+                                long handle = network.getNetworkHandle();
+                                if (handle == lastDefaultNetworkHandle) {
+                                    defaultNetworkLost = true;
+                                    org.telegram.messenger.xtzgram.XtzWsProxy.onNetworkChanged(false, false);
+                                }
                             }
 
                             @Override
