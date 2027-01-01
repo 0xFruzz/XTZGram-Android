@@ -14,6 +14,8 @@ import org.telegram.messenger.MessagesController;
 import org.telegram.messenger.UserConfig;
 import org.telegram.messenger.UserObject;
 import org.telegram.tgnet.TLRPC;
+import org.telegram.tlgen.TLGen_Chat;
+import org.telegram.tlgen.TLGen_User;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -365,12 +367,12 @@ public final class XtzMessageArchive {
         try {
             MessagesController mc = MessagesController.getInstance(currentAccount);
             if (dialogId > 0) {
-                TLRPC.User u = mc.getUser(dialogId);
+                TLGen_User u = mc.getUser(dialogId);
                 if (u != null) {
                     return UserObject.getUserName(u);
                 }
             } else if (dialogId < 0) {
-                TLRPC.Chat c = mc.getChat(-dialogId);
+                TLGen_Chat c = mc.getChat(-dialogId);
                 if (c != null && !TextUtils.isEmpty(c.title)) {
                     return c.title;
                 }
@@ -388,12 +390,12 @@ public final class XtzMessageArchive {
             }
             MessagesController mc = MessagesController.getInstance(currentAccount);
             if (fromId > 0) {
-                TLRPC.User u = mc.getUser(fromId);
+                TLGen_User u = mc.getUser(fromId);
                 if (u != null) {
                     return UserObject.getUserName(u);
                 }
             } else if (fromId < 0) {
-                TLRPC.Chat c = mc.getChat(-fromId);
+                TLGen_Chat c = mc.getChat(-fromId);
                 if (c != null && !TextUtils.isEmpty(c.title)) {
                     return c.title;
                 }
